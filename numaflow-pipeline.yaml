@@ -1,0 +1,83 @@
+apiVersion: numaflow.numaproj.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: lograph-pipeline
+  namespace: numaflow-dev
+spec:
+  vertices:
+    - name: in
+      source:
+        kafka:
+          brokers:
+            - sentai-kafka-kafka-bootstrap.strimzi:9092
+          topic: ml-input-logs
+          consumerGroup: lograph-consumer
+          tls: null
+          sasl: null
+          config: |
+            auto.offset.reset: latest
+      scale:
+        min: 1
+        max: 1
+      updateStrategy: {}
+
+    - name: lograph
+      udf:
+        container:
+          image: diplomskitest/lograph-numaflow:0.1.0
+          imagePullPolicy: Always
+          env:
+            - name: LOGRAPH_STATE_BACKEND
+              value: "postgres"
+            - name: LOGRAPH_INIT_DB
+              value: "true"
+            - name: LOGRAPH_PERSIST_ALERTS
+              value: "true"
+            - name: LOGRAPH_EVIDENCE_RULES
+              value: "/app/config/evidence_rules.toml"
+            - name: LOGRAPH_SCHEMA_PATH
+              value: "/app/sql/001_init_graph.sql"
+            - name: POSTGRES_HOST
+              value: "postgres.storage.svc.cluster.local"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DB
+              value: "postgres"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+        groupBy: null
+      scale:
+        min: 1
+        max: 1
+      updateStrategy: {}
+
+    - name: out
+      sink:
+        log: {}
+      scale:
+        min: 1
+        max: 1
+      updateStrategy: {}
+
+  edges:
+    - from: in
+      to: lograph
+      conditions: null
+    - from: lograph
+      to: out
+      conditions: null

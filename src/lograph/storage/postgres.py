@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from lograph.config import DatabaseConfig
+from lograph.events import EntityRef, NodeType
+from lograph.graph import EdgeKey, GraphEdge, GraphNode, ProvenanceGraph
+from lograph.graph_risk import RiskNodeState
+from lograph.graph_risk_types import AptStage
+
+
+def graph_schema_path() -> Path:
+    configured = os.environ.get("LOGRAPH_SCHEMA_PATH")
+    candidates = []
+    if configured:
+        candidates.append(Path(configured))
+    candidates.extend(
+        (
+            Path("/app/sql/001_init_graph.sql"),
+            Path(__file__).resolve().parents[3] / "sql" / "001_init_graph.sql",
+        )
+    )
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return candidates[0]
+
+
+def apply_graph_schema(database: DatabaseConfig) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    password_args: list[str] = []
+    if database.password:
+        env["PGPASSWORD"] = database.password
+    else:
+        password_args = ["--no-password"]
+    return subprocess.run(
+        [
+            "psql",
+            *password_args,
+            "--host",
+            database.host,
+            "--port",
+            str(database.port),
+            "--username",
+            database.user,
+            "--dbname",
+            database.database,
+            "--file",
+            str(graph_schema_path()),
+        ],
+        check=False,
+        capture_output=True,
+        env=env,
+        text=True,
+    )
+
+
+def ensure_graph_schema(database: DatabaseConfig) -> None:
+    
+    sql = graph_schema_path().read_text(encoding="utf-8")
+    with psycopg.connect(
+        host=database.host,
+        port=database.port,
+        dbname=database.database,
+        user=database.user,
+        password=database.password or None,
+    ) as conn, conn.cursor() as cur:
+        cur.execute(sql)
+        conn.commit()
+
+
+class PostgresStateRepository:
+    
+    def __init__(self, database: DatabaseConfig) -> None:
+        self.database = database
+
+    def connect(self) -> psycopg.Connection:
+        return psycopg.connect(
+            host=self.database.host,
+            port=self.database.port,
+            dbname=self.database.database,
+            user=self.database.user,
+            password=self.database.password or None,
+            row_factory=dict_row,
+        )
+
+    def ping(self) -> bool:
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 AS ok")
+            row = cur.fetchone()
+            return bool(row and row["ok"] == 1)
+
+    def reset_dev(self) -> None:
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                TRUNCATE TABLE
+                    lograph_numaflow_alerts,
+                    graph_risk_states,
+                    graph_edge_event_counts,
+                    graph_edges,
+                    graph_nodes
+                RESTART IDENTITY CASCADE
+                """
+            )
+            conn.commit()
+
+    def ensure_schema(self) -> None:
+        
+        ensure_graph_schema(self.database)
+
+    def load_risk_states(self, node_ids: set[str]) -> tuple[dict[str, RiskNodeState], dict[str, str]]:
+        
+        if not node_ids:
+            return {}, {}
+
+        states: dict[str, RiskNodeState] = {}
+        parents: dict[str, str] = {}
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT node_id, risk, stage_scores, observed_stages, explanations, parent_node_id
+                FROM graph_risk_states
+                WHERE node_id = ANY(%s)
+                """,
+                (list(node_ids),),
+            )
+            for row in cur.fetchall():
+                node_id = str(row["node_id"])
+                states[node_id] = RiskNodeState(
+                    node_id=node_id,
+                    risk=float(row["risk"]),
+                    stage_scores=_stage_scores_from_db(row["stage_scores"]),
+                    observed_stages=_observed_stages_from_db(row["observed_stages"]),
+                    explanations=[str(value) for value in row["explanations"]],
+                )
+                parent_node_id = row["parent_node_id"]
+                if parent_node_id is not None:
+                    parents[node_id] = str(parent_node_id)
+        return states, parents
+
+    def persist_risk_states(
+        self,
+        states: dict[str, dict],
+        parents: dict[str, str] | None = None,
+    ) -> None:
+        if not states:
+            return
+
+        parents = parents or {}
+        with self.connect() as conn, conn.cursor() as cur:
+            for node_id, state in states.items():
+                cur.execute(
+                    """
+                    INSERT INTO graph_risk_states (
+                        node_id, risk, stage_scores, observed_stages, explanations, parent_node_id, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, now())
+                    ON CONFLICT (node_id) DO UPDATE SET
+                        risk = EXCLUDED.risk,
+                        stage_scores = EXCLUDED.stage_scores,
+                        observed_stages = EXCLUDED.observed_stages,
+                        explanations = EXCLUDED.explanations,
+                        parent_node_id = EXCLUDED.parent_node_id,
+                        updated_at = now()
+                    """,
+                    (
+                        node_id,
+                        float(state.get("risk", 0.0)),
+                        Jsonb(dict(state.get("stage_scores", {}))),
+                        Jsonb(list(state.get("observed_stages", []))),
+                        Jsonb(list(state.get("explanations", []))),
+                        parents.get(node_id),
+                    ),
+                )
+            conn.commit()
+
+    def persist_numaflow_alerts(self, output: dict) -> int:
+        
+        alerts = output.get("alerts")
+        if not isinstance(alerts, list | tuple) or not alerts:
+            return 0
+
+        inserted = 0
+        with self.connect() as conn, conn.cursor() as cur:
+            for alert in alerts:
+                if not isinstance(alert, dict):
+                    continue
+                cur.execute(
+                    """
+                    INSERT INTO lograph_numaflow_alerts (
+                        message_key,
+                        event_type,
+                        node_id,
+                        node_type,
+                        score,
+                        stages,
+                        evidence,
+                        explanation_path,
+                        runtime_output
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        output.get("key"),
+                        output.get("event_type"),
+                        alert.get("node_id"),
+                        alert.get("node_type"),
+                        float(alert.get("score", 0.0)),
+                        Jsonb(list(alert.get("stages") or [])),
+                        Jsonb(list(alert.get("evidence") or [])),
+                        Jsonb(list(alert.get("explanation_path") or [])),
+                        Jsonb(output),
+                    ),
+                )
+                inserted += 1
+            conn.commit()
+        return inserted
+
+    def persist_graph(self, graph: ProvenanceGraph) -> None:
+        
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                self._upsert_nodes(cur, graph)
+                self._upsert_edges(cur, graph)
+            conn.commit()
+
+    def load_neighborhood_graph(self, seed_node_ids: set[str]) -> ProvenanceGraph:
+        
+        if not seed_node_ids:
+            return ProvenanceGraph()
+
+        selected = set(seed_node_ids)
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT left_id, right_id
+                FROM graph_edges
+                WHERE left_id = ANY(%s) OR right_id = ANY(%s)
+                """,
+                (list(selected), list(selected)),
+            )
+            for row in cur.fetchall():
+                selected.add(str(row["left_id"]))
+                selected.add(str(row["right_id"]))
+
+            graph = ProvenanceGraph()
+            cur.execute(
+                """
+                SELECT node_id, node_type, name, first_seen_ns, last_seen_ns, event_count
+                FROM graph_nodes
+                WHERE node_id = ANY(%s)
+                """,
+                (list(selected),),
+            )
+            for row in cur.fetchall():
+                node_id = str(row["node_id"])
+                graph.nodes[node_id] = GraphNode(
+                    entity=EntityRef(
+                        node_id=node_id,
+                        node_type=_node_type_from_db(str(row["node_type"])),
+                        name=str(row["name"]),
+                    ),
+                    first_seen_ns=int(row["first_seen_ns"]),
+                    last_seen_ns=int(row["last_seen_ns"]),
+                    event_count=int(row["event_count"]),
+                )
+                graph.adjacency[node_id] = set()
+
+            if not graph.nodes:
+                return graph
+
+            cur.execute(
+                """
+                SELECT left_id, right_id, first_seen_ns, last_seen_ns, event_count
+                FROM graph_edges
+                WHERE left_id = ANY(%s) AND right_id = ANY(%s)
+                """,
+                (list(graph.nodes), list(graph.nodes)),
+            )
+            edge_rows = cur.fetchall()
+            for row in edge_rows:
+                key = EdgeKey(str(row["left_id"]), str(row["right_id"]))
+                graph.edges[key] = GraphEdge(
+                    key=key,
+                    first_seen_ns=int(row["first_seen_ns"]),
+                    last_seen_ns=int(row["last_seen_ns"]),
+                    event_count=int(row["event_count"]),
+                )
+                graph.adjacency[key.left_id].add(key.right_id)
+                graph.adjacency[key.right_id].add(key.left_id)
+                graph.interaction_count += int(row["event_count"])
+
+            cur.execute(
+                """
+                SELECT left_id, right_id, event_type, source_type, event_count
+                FROM graph_edge_event_counts
+                WHERE left_id = ANY(%s) AND right_id = ANY(%s)
+                """,
+                (list(graph.nodes), list(graph.nodes)),
+            )
+            for row in cur.fetchall():
+                key = EdgeKey(str(row["left_id"]), str(row["right_id"]))
+                edge = graph.edges.get(key)
+                if edge is None:
+                    continue
+                count = int(row["event_count"])
+                edge.event_types[str(row["event_type"])] += count
+                edge.source_types[str(row["source_type"])] += count
+                edge.event_source_counts[(str(row["event_type"]), str(row["source_type"]))] += count
+            return graph
+
+    def _upsert_nodes(self, cur, graph: ProvenanceGraph) -> None:
+        for node_id, node in graph.nodes.items():
+            cur.execute(
+                """
+                INSERT INTO graph_nodes (
+                    node_id, node_type, name, first_seen_ns, last_seen_ns, event_count
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (node_id) DO UPDATE SET
+                    node_type = EXCLUDED.node_type,
+                    name = EXCLUDED.name,
+                    first_seen_ns = LEAST(graph_nodes.first_seen_ns, EXCLUDED.first_seen_ns),
+                    last_seen_ns = GREATEST(graph_nodes.last_seen_ns, EXCLUDED.last_seen_ns),
+                    event_count = graph_nodes.event_count + EXCLUDED.event_count
+                """,
+                (
+                    node_id,
+                    node.entity.node_type.value,
+                    node.entity.name,
+                    node.first_seen_ns,
+                    node.last_seen_ns,
+                    node.event_count,
+                ),
+            )
+
+    def _upsert_edges(self, cur, graph: ProvenanceGraph) -> None:
+        for edge in graph.edges.values():
+            cur.execute(
+                """
+                INSERT INTO graph_edges (left_id, right_id, first_seen_ns, last_seen_ns, event_count)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (left_id, right_id) DO UPDATE SET
+                    first_seen_ns = LEAST(graph_edges.first_seen_ns, EXCLUDED.first_seen_ns),
+                    last_seen_ns = GREATEST(graph_edges.last_seen_ns, EXCLUDED.last_seen_ns),
+                    event_count = graph_edges.event_count + EXCLUDED.event_count
+                """,
+                (edge.key.left_id, edge.key.right_id, edge.first_seen_ns, edge.last_seen_ns, edge.event_count),
+            )
+            for (event_type, source_type), event_count in edge.event_source_counts.items():
+                cur.execute(
+                    """
+                    INSERT INTO graph_edge_event_counts (
+                        left_id, right_id, event_type, source_type, event_count
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (left_id, right_id, event_type, source_type) DO UPDATE SET
+                        event_count = graph_edge_event_counts.event_count + EXCLUDED.event_count
+                    """,
+                    (edge.key.left_id, edge.key.right_id, event_type, source_type, event_count),
+                )
+
+
+def _node_type_from_db(value: str) -> NodeType:
+    try:
+        return NodeType(value)
+    except ValueError:
+        return NodeType.UNKNOWN
+
+
+def _stage_scores_from_db(value) -> dict[AptStage, float]:
+    if not isinstance(value, dict):
+        return {}
+    scores: dict[AptStage, float] = {}
+    for stage_name, score in value.items():
+        try:
+            scores[AptStage(str(stage_name))] = float(score)
+        except (TypeError, ValueError):
+            continue
+    return scores
+
+
+def _observed_stages_from_db(value) -> set[AptStage]:
+    if not isinstance(value, list):
+        return set()
+    stages: set[AptStage] = set()
+    for stage_name in value:
+        try:
+            stages.add(AptStage(str(stage_name)))
+        except ValueError:
+            continue
+    return stages

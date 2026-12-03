@@ -1,0 +1,58 @@
+CREATE TABLE IF NOT EXISTS graph_nodes (
+    node_id TEXT PRIMARY KEY,
+    node_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    first_seen_ns BIGINT NOT NULL DEFAULT 0,
+    last_seen_ns BIGINT NOT NULL DEFAULT 0,
+    event_count BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS graph_edges (
+    left_id TEXT NOT NULL REFERENCES graph_nodes(node_id) ON DELETE CASCADE,
+    right_id TEXT NOT NULL REFERENCES graph_nodes(node_id) ON DELETE CASCADE,
+    first_seen_ns BIGINT NOT NULL DEFAULT 0,
+    last_seen_ns BIGINT NOT NULL DEFAULT 0,
+    event_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (left_id, right_id),
+    CHECK (left_id <= right_id)
+);
+
+CREATE TABLE IF NOT EXISTS graph_edge_event_counts (
+    left_id TEXT NOT NULL,
+    right_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    event_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (left_id, right_id, event_type, source_type),
+    FOREIGN KEY (left_id, right_id) REFERENCES graph_edges(left_id, right_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS graph_risk_states (
+    node_id TEXT PRIMARY KEY REFERENCES graph_nodes(node_id) ON DELETE CASCADE,
+    risk DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    stage_scores JSONB NOT NULL DEFAULT '{}'::jsonb,
+    observed_stages JSONB NOT NULL DEFAULT '[]'::jsonb,
+    explanations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    parent_node_id TEXT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS lograph_numaflow_alerts (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    message_key TEXT NULL,
+    event_type TEXT NULL,
+    node_id TEXT NULL,
+    node_type TEXT NULL,
+    score DOUBLE PRECISION NOT NULL,
+    stages JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+    explanation_path JSONB NOT NULL DEFAULT '[]'::jsonb,
+    runtime_output JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS idx_graph_nodes_type ON graph_nodes(node_type);
+CREATE INDEX IF NOT EXISTS idx_graph_edges_right_id ON graph_edges(right_id);
+CREATE INDEX IF NOT EXISTS idx_graph_risk_states_parent ON graph_risk_states(parent_node_id);
+CREATE INDEX IF NOT EXISTS idx_lograph_numaflow_alerts_created_at ON lograph_numaflow_alerts(created_at);
+CREATE INDEX IF NOT EXISTS idx_lograph_numaflow_alerts_node_id ON lograph_numaflow_alerts(node_id);

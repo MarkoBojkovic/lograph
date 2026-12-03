@@ -1,0 +1,224 @@
+[[event_rules]]
+name = "suspicious_web_request"
+source_types = ["apache_access"]
+text_contains_any = ["/wso", "webshell", "cmd=", "adminer", "wp-file"]
+subject_stage = "reconnaissance"
+subject_score = 0.28
+object_stage = "initial_access"
+object_score = 0.34
+reason = "suspicious web request path or parameter"
+
+[[event_rules]]
+name = "http_error_probe"
+source_types = ["apache_access"]
+text_contains_any = [" 500 ", " 403 ", " 401 "]
+subject_stage = "reconnaissance"
+subject_score = 0.18
+reason = "HTTP error response during request probing"
+
+[[event_rules]]
+name = "process_execution"
+source_types = ["audit", "auth", "system"]
+text_contains_any = ["execve"]
+subject_stage = "execution"
+subject_score = 0.35
+object_stage = "execution"
+object_score = 0.25
+reason = "interpreter or process execution activity"
+
+[[event_rules]]
+name = "interpreter_command"
+source_types = ["audit", "auth", "system"]
+text_contains_any = [" /bin/sh", " /bin/bash", " bash -", " python ", " perl "]
+subject_stage = "execution"
+subject_score = 0.35
+object_stage = "execution"
+object_score = 0.25
+reason = "interpreter command activity"
+
+[[event_rules]]
+name = "persistence_target"
+text_contains_any = ["/etc/cron", "crontab", "authorized_keys", "autostart"]
+object_stage = "persistence"
+object_score = 0.42
+reason = "persistence-sensitive file or service target"
+
+[[event_rules]]
+name = "service_file_change"
+text_contains_any = [".service"]
+event_type_contains_any = ["write", "open", "create", "rename", "chmod"]
+object_stage = "persistence"
+object_score = 0.42
+reason = "service definition file change"
+
+[[event_rules]]
+name = "credential_or_privilege_access"
+text_contains_any = ["/etc/passwd", "/etc/shadow", "id_rsa", "credentials", "sudo", "pam_unix", "failed password"]
+object_stage = "credential_or_privilege_access"
+object_score = 0.38
+reason = "credential or privilege-sensitive activity"
+
+[[event_rules]]
+name = "external_socket_activity"
+subject_node_types = ["process"]
+object_node_types = ["socket"]
+object_socket_scope = "external"
+object_stage = "command_and_control"
+object_score = 0.30
+reason = "process interaction with external socket"
+
+[[event_rules]]
+name = "bulk_transfer_or_archive"
+source_types = ["audit", "system"]
+text_contains_any = ["scp", "rsync", "curl", "wget", "upload", "download", "tar ", ".zip", ".gz"]
+subject_stage = "exfiltration"
+subject_score = 0.28
+reason = "bulk transfer or archive-related activity"
+
+[[event_rules]]
+name = "log_tampering"
+source_types = ["audit", "system"]
+text_contains_any = ["/var/log", "journalctl", "history -c", "audit.log", "secure"]
+event_type_contains_any = ["unlink", "write", "truncate", "rm", "cmd", "syscall"]
+subject_stage = "persistence"
+subject_score = 0.24
+object_stage = "persistence"
+object_score = 0.30
+reason = "log deletion or tampering-sensitive activity"
+
+[[event_rules]]
+name = "package_management_change"
+source_types = ["apt_history", "dpkg"]
+event_type_contains_any = ["install", "upgrade", "remove", "purge"]
+subject_stage = "persistence"
+subject_score = 0.12
+object_stage = "persistence"
+object_score = 0.18
+reason = "package installation or removal changed system software state"
+
+[[event_rules]]
+name = "kernel_security_denial"
+source_types = ["kernel"]
+text_contains_any = ["DENIED", "blocked", "segfault", "apparmor", "audit:"]
+subject_stage = "credential_or_privilege_access"
+subject_score = 0.18
+object_stage = "credential_or_privilege_access"
+object_score = 0.18
+reason = "kernel security or fault signal"
+
+[[event_rules]]
+name = "mail_auth_or_rejection"
+source_types = ["mail"]
+text_contains_any = ["authentication failure", "sasl_method", "reject:", "status=bounced"]
+subject_stage = "credential_or_privilege_access"
+subject_score = 0.16
+object_stage = "credential_or_privilege_access"
+object_score = 0.14
+reason = "mail authentication failure or rejection"
+
+[[event_rules]]
+name = "remote_admin_or_lateral_tool"
+source_types = ["audit", "auth", "system"]
+text_contains_any = ["ssh ", "sshd", "scp", "sftp", "psexec", "wmic", "winrm", "rdp"]
+subject_stage = "command_and_control"
+subject_score = 0.22
+object_stage = "credential_or_privilege_access"
+object_score = 0.22
+reason = "remote administration or lateral movement-related activity"
+
+[[graph_profile_rules]]
+name = "high_unknown_ratio"
+metric = "unknown_ratio"
+operator = ">="
+threshold = 0.20
+stage = "initial_access"
+score = 0.30
+reason = "graph has high unknown-node ratio"
+
+[[graph_profile_rules]]
+name = "open_heavy_low_read_write"
+all = [
+  { metric = "open_ratio", operator = ">=", threshold = 0.25 },
+  { metric = "read_write_ratio", operator = "<=", threshold = 0.20 },
+]
+stage = "execution"
+score = 0.35
+reason = "graph is open-heavy with low read/write mix"
+
+[[graph_profile_rules]]
+name = "elevated_unlink_activity"
+metric = "unlink_ratio"
+operator = ">="
+threshold = 0.003
+stage = "persistence"
+score = 0.33
+reason = "graph has elevated unlink activity"
+
+[[graph_profile_rules]]
+name = "low_recv_high_open"
+all = [
+  { metric = "recv_ratio", operator = "<=", threshold = 0.08 },
+  { metric = "open_ratio", operator = ">=", threshold = 0.25 },
+]
+stage = "command_and_control"
+score = 0.24
+reason = "graph has low receive ratio with high file-open activity"
+
+[[graph_profile_rules]]
+name = "high_process_fanout"
+all = [
+  { metric = "process_max_degree", operator = ">=", threshold = 25 },
+  { metric = "file_per_process", operator = ">=", threshold = 2.0 },
+]
+stage = "execution"
+score = 0.24
+reason = "process node has high fan-out to graph entities"
+
+[[graph_profile_rules]]
+name = "socket_process_concentration"
+all = [
+  { metric = "socket_process_edge_ratio", operator = ">=", threshold = 0.25 },
+  { metric = "socket_per_process", operator = ">=", threshold = 0.5 },
+]
+stage = "command_and_control"
+score = 0.22
+reason = "graph has concentrated process/socket interaction"
+
+[[graph_profile_rules]]
+name = "rapid_dense_activity"
+all = [
+  { metric = "event_rate_per_second", operator = ">=", threshold = 50 },
+  { metric = "mean_degree", operator = ">=", threshold = 2.5 },
+]
+stage = "execution"
+score = 0.20
+reason = "dense graph activity occurred in a short time window"
+
+[[edge_weight_rules]]
+name = "socket_to_process_or_http"
+source_node_types = ["socket"]
+target_node_types = ["process", "http_resource"]
+weight = 1.25
+
+[[edge_weight_rules]]
+name = "process_to_socket"
+source_node_types = ["process"]
+target_node_types = ["socket"]
+weight = 1.20
+
+[[edge_weight_rules]]
+name = "process_to_file_execution_or_write"
+source_node_types = ["process"]
+target_node_types = ["file"]
+event_types_any = ["execve", "write", "open"]
+weight = 1.10
+
+[[edge_weight_rules]]
+name = "user_context"
+source_node_types = ["user"]
+weight = 0.85
+
+[[edge_weight_rules]]
+name = "to_user_context"
+target_node_types = ["user"]
+weight = 0.85
