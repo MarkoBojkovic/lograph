@@ -41,6 +41,7 @@ class ProvenanceEvent:
     host: str | None = None
     raw_message: str = ""
     attributes: Mapping[str, Any] = field(default_factory=dict)
+    source_record_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

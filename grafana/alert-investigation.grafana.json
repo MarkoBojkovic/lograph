@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "editable": true,
+  "id": null,
+  "uid": "elfak-alert-investigation-v1",
+  "title": "Faculty network \u00b7 alert investigation",
+  "version": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "",
+  "panels": [
+    {
+      "id": 1,
+      "title": "${dataset} alerts \u00b7 select an alert ID",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "fg1zafsommfwgc"
+      },
+      "description": "Demo shows two fixed synthetic alerts regardless of time range. Live shows up to 100 stored Lograph alerts in the selected range.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "fg1zafsommfwgc"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH demo_alerts (alert_id, created_at, event_type, node_type, node_id, score, evidence) AS (VALUES\n  ('D-101', '2026-11-19 12:30:03+00'::timestamptz, 'auth.sequence', 'user', 'demo-web/user/demo', 0.82, '[{\"source_type\": \"auth\", \"stage\": \"initial_access\", \"reason\": \"Repeated authentication failures for the same account\", \"demo_log_ids\": [\"L-1\", \"L-2\"]}, {\"source_type\": \"audit\", \"stage\": \"initial_access\", \"reason\": \"An account session opened after the failures\", \"demo_log_ids\": [\"L-3\"]}]'::jsonb),\n  ('D-102', '2026-11-19 12:32:00+00'::timestamptz, 'http.request', 'http_resource', 'demo-web/http/admin', 0.64, '[{\"source_type\": \"apache\", \"stage\": \"initial_access\", \"reason\": \"Request to a restricted resource\", \"demo_log_ids\": [\"L-4\"]}]'::jsonb)),\nalerts AS (\n  SELECT alert_id, created_at, event_type, node_type, node_id, score, evidence FROM demo_alerts WHERE ${dataset:sqlstring} = 'Demo'\n  UNION ALL\n  SELECT id::text, created_at, event_type, node_type, node_id, score, evidence\n  FROM public.lograph_numaflow_alerts\n  WHERE ${dataset:sqlstring} = 'Live' AND $__timeFilter(created_at)\n)\nSELECT alert_id, created_at, event_type, node_type, node_id, score FROM alerts ORDER BY created_at DESC, alert_id LIMIT 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "alert_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Inspect alert",
+                    "url": "/d/elfak-alert-investigation-v1/faculty-network-alert-investigation?from=${__from}&to=${__to}&var-dataset=${dataset:percentencode}&var-alert=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 2,
+      "title": "Evidence for the selected alert",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "fg1zafsommfwgc"
+      },
+      "description": "One row per evidence entry, in stored order.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "fg1zafsommfwgc"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH demo_alerts (alert_id, created_at, event_type, node_type, node_id, score, evidence) AS (VALUES\n  ('D-101', '2026-11-19 12:30:03+00'::timestamptz, 'auth.sequence', 'user', 'demo-web/user/demo', 0.82, '[{\"source_type\": \"auth\", \"stage\": \"initial_access\", \"reason\": \"Repeated authentication failures for the same account\", \"demo_log_ids\": [\"L-1\", \"L-2\"]}, {\"source_type\": \"audit\", \"stage\": \"initial_access\", \"reason\": \"An account session opened after the failures\", \"demo_log_ids\": [\"L-3\"]}]'::jsonb),\n  ('D-102', '2026-11-19 12:32:00+00'::timestamptz, 'http.request', 'http_resource', 'demo-web/http/admin', 0.64, '[{\"source_type\": \"apache\", \"stage\": \"initial_access\", \"reason\": \"Request to a restricted resource\", \"demo_log_ids\": [\"L-4\"]}]'::jsonb)),\nalerts AS (\n  SELECT alert_id, created_at, event_type, node_type, node_id, score, evidence FROM demo_alerts WHERE ${dataset:sqlstring} = 'Demo'\n  UNION ALL\n  SELECT id::text, created_at, event_type, node_type, node_id, score, evidence\n  FROM public.lograph_numaflow_alerts\n  WHERE ${dataset:sqlstring} = 'Live' AND $__timeFilter(created_at)\n)\nSELECT e.n AS indicator, e.item->>'source_type' AS log_source,\n       e.item->>'stage' AS stage, e.item->>'reason' AS reason, e.item AS evidence_record\nFROM alerts a CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(a.evidence) = 'array'\n        THEN a.evidence ELSE '[]'::jsonb END) WITH ORDINALITY AS e(item, n)\nWHERE a.alert_id = ${alert:sqlstring}\nORDER BY e.n"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 3,
+      "title": "Contributing logs \u00b7 synthetic examples only",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "fg1zafsommfwgc"
+      },
+      "description": "Demo links each indicator to its original synthetic records by ID. Live trace requires a verified reference and a queryable log store.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "fg1zafsommfwgc"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH demo_alerts (alert_id, created_at, event_type, node_type, node_id, score, evidence) AS (VALUES\n  ('D-101', '2026-11-19 12:30:03+00'::timestamptz, 'auth.sequence', 'user', 'demo-web/user/demo', 0.82, '[{\"source_type\": \"auth\", \"stage\": \"initial_access\", \"reason\": \"Repeated authentication failures for the same account\", \"demo_log_ids\": [\"L-1\", \"L-2\"]}, {\"source_type\": \"audit\", \"stage\": \"initial_access\", \"reason\": \"An account session opened after the failures\", \"demo_log_ids\": [\"L-3\"]}]'::jsonb),\n  ('D-102', '2026-11-19 12:32:00+00'::timestamptz, 'http.request', 'http_resource', 'demo-web/http/admin', 0.64, '[{\"source_type\": \"apache\", \"stage\": \"initial_access\", \"reason\": \"Request to a restricted resource\", \"demo_log_ids\": [\"L-4\"]}]'::jsonb)),\ndemo_logs (log_id, occurred_at, source, original_message) AS (VALUES\n ('L-1', '2026-11-19 12:29:40+00'::timestamptz, 'auth', 'demo-web sshd: authentication failed for demo'),\n ('L-2', '2026-11-19 12:29:55+00'::timestamptz, 'auth', 'demo-web sshd: authentication failed for demo'),\n ('L-3', '2026-11-19 12:30:02+00'::timestamptz, 'audit', 'demo-web audit: session opened for demo'),\n ('L-4', '2026-11-19 12:31:58+00'::timestamptz, 'apache', 'demo-web access: GET /admin 403')\n)\nSELECT e.n AS indicator, l.log_id, l.occurred_at, l.source, l.original_message\nFROM demo_alerts a CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(a.evidence) = 'array'\n        THEN a.evidence ELSE '[]'::jsonb END) WITH ORDINALITY AS e(item, n)\nCROSS JOIN LATERAL jsonb_array_elements_text(e.item->'demo_log_ids') AS ref(log_id)\nJOIN demo_logs l ON l.log_id = ref.log_id\nWHERE ${dataset:sqlstring} = 'Demo' AND a.alert_id = ${alert:sqlstring}\nORDER BY e.n, l.occurred_at"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "dataset",
+        "label": "Data",
+        "type": "custom",
+        "query": "Demo,Live",
+        "current": {
+          "text": "Demo",
+          "value": "Demo"
+        },
+        "options": [
+          {
+            "text": "Demo",
+            "value": "Demo",
+            "selected": true
+          },
+          {
+            "text": "Live",
+            "value": "Live",
+            "selected": false
+          }
+        ],
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "name": "alert",
+        "type": "textbox",
+        "label": "Alert ID",
+        "hide": 2,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      }
+    ]
+  }
+}

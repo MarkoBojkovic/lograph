@@ -25,7 +25,11 @@ class EvidenceFinding:
     event_type: str
     source_type: str
 
+    source_record_ids: tuple[str, ...] = ()
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["stage"] = self.stage.value
+        if not self.source_record_ids:
+            del data["source_record_ids"]
         return data

@@ -137,6 +137,7 @@ def run_local_pipeline(path: Path, config: RuntimeConfig, state_backend: str = "
 def export_artifacts(artifacts: PipelineArtifacts, export_dir: Path) -> None:
     export_dir.mkdir(parents=True, exist_ok=True)
     _write_json(export_dir / "summary.json", result_to_dict(artifacts.result))
+    _write_json(export_dir / "source_records.json", artifacts.parse_result.source_records)
     _write_json(export_dir / "events.json", [asdict(record) for record in artifacts.event_records])
     _write_json(export_dir / "alerts.json", artifacts.alerts)
     _write_json(export_dir / "evidence.json", artifacts.evidence)

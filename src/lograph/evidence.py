@@ -131,6 +131,7 @@ def _add_rule_finding(
             reason=reason,
             event_type=event.event_type,
             source_type=event.source_type,
+            source_record_ids=(event.source_record_id,) if event.source_record_id else (),
         )
     )
 
