@@ -56,3 +56,41 @@ CREATE INDEX IF NOT EXISTS idx_graph_edges_right_id ON graph_edges(right_id);
 CREATE INDEX IF NOT EXISTS idx_graph_risk_states_parent ON graph_risk_states(parent_node_id);
 CREATE INDEX IF NOT EXISTS idx_lograph_numaflow_alerts_created_at ON lograph_numaflow_alerts(created_at);
 CREATE INDEX IF NOT EXISTS idx_lograph_numaflow_alerts_node_id ON lograph_numaflow_alerts(node_id);
+
+-- Arrival order within this traced stream. One producer ID identifies one occurrence.
+CREATE TABLE IF NOT EXISTS lograph_stream_records (
+    seq BIGSERIAL PRIMARY KEY,
+    source_record_id TEXT NOT NULL UNIQUE,
+    input_message JSONB NOT NULL,
+    response JSONB
+);
+
+CREATE TABLE IF NOT EXISTS lograph_stream_findings (
+    record_seq BIGINT NOT NULL REFERENCES lograph_stream_records(seq),
+    ordinal INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    finding JSONB NOT NULL,
+    PRIMARY KEY (record_seq, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_lograph_stream_findings_node_seq
+    ON lograph_stream_findings(node_id, record_seq);
+
+ALTER TABLE lograph_numaflow_alerts ADD COLUMN IF NOT EXISTS
+    trigger_seq BIGINT REFERENCES lograph_stream_records(seq);
+
+-- One trigger record per traced alert, repeated only when it has multiple
+-- direct findings on the selected node. Graph propagation can yield none.
+CREATE OR REPLACE VIEW lograph_alert_log_trace AS
+SELECT a.id AS alert_id, r.seq AS record_seq, f.ordinal, r.source_record_id,
+       'Evaluation trigger'::text AS timing, f.finding,
+       r.input_message->'payload' AS original_record
+FROM lograph_numaflow_alerts a
+JOIN lograph_stream_records r ON r.seq = a.trigger_seq
+LEFT JOIN lograph_stream_findings f ON f.record_seq = r.seq AND f.node_id = a.node_id
+UNION ALL
+-- Context for this node up to the alert. These matches may span multiple incidents.
+SELECT a.id, r.seq, f.ordinal, r.source_record_id, 'Earlier same-node match',
+       f.finding, r.input_message->'payload'
+FROM lograph_numaflow_alerts a
+JOIN lograph_stream_findings f ON f.node_id = a.node_id AND f.record_seq < a.trigger_seq
+JOIN lograph_stream_records r ON r.seq = f.record_seq;

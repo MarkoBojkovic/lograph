@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from lograph.config import RuntimeConfig
 from lograph.evidence import EvidenceRuleSet
-from lograph.events import ProvenanceEvent
 from lograph.graph import ProvenanceGraph, build_provenance_graph
 from lograph.graph_risk import GraphRiskConfig, GraphRiskDetector
 from lograph.parsers.core import parse_raw_event, raw_event_from_mapping
@@ -88,7 +87,10 @@ class GraphRiskRuntimeProcessor:
     def process_mapping(self, data: Mapping[str, Any]) -> list[RuntimeOutputMessage]:
         return [self.process_message(RuntimeInputMessage.from_mapping(data))]
 
-    def process_message(self, message: RuntimeInputMessage) -> RuntimeOutputMessage:
+    def process_message(
+        self, message: RuntimeInputMessage, *, source_record_id: str | None = None,
+        transaction_repository: PostgresStateRepository | None = None,
+    ) -> RuntimeOutputMessage:
         raw = raw_event_from_mapping(message.source_type, message.payload)
         event = parse_raw_event(raw)
         if event is None:
@@ -99,10 +101,27 @@ class GraphRiskRuntimeProcessor:
                 parse_issue="unrecognized log format",
             )
 
-        graph = self._update_graph(event)
-        self._load_risk_state(graph)
-        result = self.detector.process_events((event,), graph)
-        self._persist_risk_state(result.updated_node_ids)
+        if source_record_id is not None:
+            event = replace(event, source_record_id=source_record_id)
+        repository = transaction_repository or self.repository
+        detector = self.detector
+        if repository is None:
+            self.graph.add_event(event)
+            graph = self.graph
+        else:
+            repository.persist_graph(build_provenance_graph((event,)))
+            graph = repository.load_neighborhood_graph({event.subject.node_id, event.object.node_id})
+            states, parents = repository.load_risk_states(set(graph.nodes))
+            if transaction_repository is not None:
+                # A failed transaction must leave no cached state for the next delivery.
+                detector = GraphRiskDetector(detector.config, evidence_rules=detector.evidence_engine.rules)
+            detector.import_states(states, parents)
+        result = detector.process_events((event,), graph)
+        if repository is not None:
+            repository.persist_risk_states(
+                detector.export_states(result.updated_node_ids),
+                detector.export_parents(result.updated_node_ids),
+            )
         return RuntimeOutputMessage(
             status="processed",
             key=message.key,
@@ -114,28 +133,6 @@ class GraphRiskRuntimeProcessor:
             updated_nodes=result.updated_nodes,
             alerts=tuple(alert.to_dict() for alert in result.alerts),
             evidence=tuple(finding.to_dict() for finding in result.evidence),
-        )
-
-    def _update_graph(self, event: ProvenanceEvent) -> ProvenanceGraph:
-        event_graph = build_provenance_graph((event,))
-        if self.repository is not None:
-            self.repository.persist_graph(event_graph)
-            return self.repository.load_neighborhood_graph({event.subject.node_id, event.object.node_id})
-        self.graph.add_event(event)
-        return self.graph
-
-    def _load_risk_state(self, graph: ProvenanceGraph) -> None:
-        if self.repository is None:
-            return
-        states, parents = self.repository.load_risk_states(set(graph.nodes))
-        self.detector.import_states(states, parents)
-
-    def _persist_risk_state(self, node_ids: tuple[str, ...]) -> None:
-        if self.repository is None:
-            return
-        self.repository.persist_risk_states(
-            self.detector.export_states(node_ids),
-            self.detector.export_parents(node_ids),
         )
 
 

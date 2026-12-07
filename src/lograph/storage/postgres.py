@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 
 import psycopg
@@ -77,8 +79,13 @@ def ensure_graph_schema(database: DatabaseConfig) -> None:
 
 class PostgresStateRepository:
     
-    def __init__(self, database: DatabaseConfig) -> None:
+    def __init__(self, database: DatabaseConfig, transaction: psycopg.Connection | None = None) -> None:
         self.database = database
+        self.transaction = transaction
+
+    def _session(self):
+        # The outer worker transaction owns commit/rollback when supplied.
+        return nullcontext(self.transaction) if self.transaction is not None else self.connect()
 
     def connect(self) -> psycopg.Connection:
         return psycopg.connect(
@@ -97,7 +104,10 @@ class PostgresStateRepository:
             return bool(row and row["ok"] == 1)
 
     def reset_dev(self) -> None:
-        with self.connect() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('lograph_stream_records') AS records")
+            if cur.fetchone()["records"] is not None:
+                cur.execute("TRUNCATE lograph_stream_records RESTART IDENTITY CASCADE")
             cur.execute(
                 """
                 TRUNCATE TABLE
@@ -109,7 +119,6 @@ class PostgresStateRepository:
                 RESTART IDENTITY CASCADE
                 """
             )
-            conn.commit()
 
     def ensure_schema(self) -> None:
         
@@ -122,7 +131,7 @@ class PostgresStateRepository:
 
         states: dict[str, RiskNodeState] = {}
         parents: dict[str, str] = {}
-        with self.connect() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT node_id, risk, stage_scores, observed_stages, explanations, parent_node_id
@@ -154,7 +163,7 @@ class PostgresStateRepository:
             return
 
         parents = parents or {}
-        with self.connect() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor() as cur:
             for node_id, state in states.items():
                 cur.execute(
                     """
@@ -179,21 +188,65 @@ class PostgresStateRepository:
                         parents.get(node_id),
                     ),
                 )
-            conn.commit()
 
-    def persist_numaflow_alerts(self, output: dict) -> int:
+    def process_stream_record(
+        self,
+        record_id: str,
+        envelope: dict,
+        evaluate: Callable[[PostgresStateRepository], dict],
+        *,
+        persist_alerts: bool,
+    ) -> dict:
+        """Evaluate one delivery atomically, or return its previously committed response."""
+        with self.connect() as conn, conn.cursor() as cur:
+            # Allocate sequence numbers in processing order even across concurrent deliveries.
+            cur.execute("LOCK TABLE lograph_stream_records IN SHARE ROW EXCLUSIVE MODE")
+            cur.execute(
+                "SELECT response, input_message = %s AS same_input FROM lograph_stream_records "
+                "WHERE source_record_id = %s",
+                (Jsonb(envelope), record_id),
+            )
+            existing = cur.fetchone()
+            if existing is not None:
+                if not existing["same_input"]:
+                    raise ValueError("source_record_id already belongs to a different input")
+                return existing["response"]
+
+            cur.execute(
+                "INSERT INTO lograph_stream_records (source_record_id, input_message) VALUES (%s, %s) RETURNING seq",
+                (record_id, Jsonb(envelope)),
+            )
+            seq = cur.fetchone()["seq"]
+            transaction = PostgresStateRepository(self.database, transaction=conn)
+            output = evaluate(transaction)
+            for ordinal, finding in enumerate(output["evidence"], 1):
+                if record_id in finding.get("source_record_ids", ()):
+                    cur.execute(
+                        "INSERT INTO lograph_stream_findings (record_seq, ordinal, node_id, finding) "
+                        "VALUES (%s, %s, %s, %s)",
+                        (seq, ordinal, finding["node_id"], Jsonb(finding)),
+                    )
+            if persist_alerts:
+                transaction.persist_numaflow_alerts(output, trigger_seq=seq)
+            cur.execute("UPDATE lograph_stream_records SET response = %s WHERE seq = %s", (Jsonb(output), seq))
+            return output
+
+    def persist_numaflow_alerts(self, output: dict, trigger_seq: int | None = None) -> int:
         
         alerts = output.get("alerts")
         if not isinstance(alerts, list | tuple) or not alerts:
             return 0
 
+        # Older untraced deployments can still write using their original schema.
+        trace_column = ", trigger_seq" if trigger_seq is not None else ""
+        trace_value = ", %s" if trigger_seq is not None else ""
         inserted = 0
-        with self.connect() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor() as cur:
             for alert in alerts:
                 if not isinstance(alert, dict):
                     continue
                 cur.execute(
-                    """
+                    f"""
                     INSERT INTO lograph_numaflow_alerts (
                         message_key,
                         event_type,
@@ -203,9 +256,9 @@ class PostgresStateRepository:
                         stages,
                         evidence,
                         explanation_path,
-                        runtime_output
+                        runtime_output{trace_column}
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s{trace_value})
                     """,
                     (
                         output.get("key"),
@@ -217,19 +270,17 @@ class PostgresStateRepository:
                         Jsonb(list(alert.get("evidence") or [])),
                         Jsonb(list(alert.get("explanation_path") or [])),
                         Jsonb(output),
-                    ),
+                    ) + ((trigger_seq,) if trigger_seq is not None else ()),
                 )
                 inserted += 1
-            conn.commit()
         return inserted
 
     def persist_graph(self, graph: ProvenanceGraph) -> None:
         
-        with self.connect() as conn:
+        with self._session() as conn:
             with conn.cursor() as cur:
                 self._upsert_nodes(cur, graph)
                 self._upsert_edges(cur, graph)
-            conn.commit()
 
     def load_neighborhood_graph(self, seed_node_ids: set[str]) -> ProvenanceGraph:
         
@@ -237,7 +288,7 @@ class PostgresStateRepository:
             return ProvenanceGraph()
 
         selected = set(seed_node_ids)
-        with self.connect() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT left_id, right_id

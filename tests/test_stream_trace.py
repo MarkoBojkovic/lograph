@@ -1,0 +1,118 @@
+import json
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from psycopg import sql
+
+from lograph.config import DatabaseConfig, RuntimeConfig
+from lograph.numaflow import process_value
+from lograph.runtime import GraphRiskRuntimeProcessor, RuntimeProcessorOptions
+from lograph.storage.postgres import PostgresStateRepository
+from lograph.synthetic import write_synthetic_scenarios
+
+
+@unittest.skipUnless(os.getenv("LOGRAPH_TEST_PGHOST"), "set LOGRAPH_TEST_PGHOST for the Postgres integration test")
+class StreamTraceTest(unittest.TestCase):
+    def setUp(self):
+        self.database = DatabaseConfig(
+            host=os.environ["LOGRAPH_TEST_PGHOST"],
+            port=int(os.getenv("PGPORT", "5432")),
+            user=os.getenv("PGUSER", "postgres"),
+            database=os.getenv("PGDATABASE", "postgres"),
+        )
+        self.repo = PostgresStateRepository(self.database)
+        schema = sql.Identifier("trace_test_" + uuid4().hex)
+        with self.repo.connect() as conn:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        self.addCleanup(self.drop_schema, self.repo, schema)
+        self.enterContext(patch.dict(os.environ, {
+            "PGOPTIONS": "-c search_path=" + schema.as_string(),
+            "LOGRAPH_TRACE_RECORDS": "true",
+            "LOGRAPH_PERSIST_ALERTS": "true",
+        }))
+        self.repo.ensure_schema()
+        with TemporaryDirectory() as tmp:
+            write_synthetic_scenarios(Path(tmp))
+            self.fixture = json.loads((Path(tmp) / "malicious_persistence.json").read_text())
+
+    def send(self, source, index, record_id=None):
+        envelope = {
+            "source_type": source,
+            "source_record_id": record_id or f"{source}/{index}",
+            "payload": self.fixture[source][index],
+        }
+        # Construct a fresh worker to exercise recovery from database state on every delivery.
+        worker = GraphRiskRuntimeProcessor(RuntimeConfig(database=self.database), RuntimeProcessorOptions("postgres"))
+        return process_value(worker, json.dumps(envelope).encode())
+
+    def test_trace_survives_restart_and_retry(self):
+        self.send("audit", 5)
+        self.send("audit", 6)
+        with patch.object(PostgresStateRepository, "persist_numaflow_alerts", side_effect=RuntimeError("injected")):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                self.send("system", 10)
+        with self.repo.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM lograph_stream_records").fetchone()["n"], 2)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, retry = pool.map(lambda _: self.send("system", 10), range(2))
+        self.assertEqual(first, retry)
+        with self.assertRaisesRegex(ValueError, "different input"):
+            self.send("audit", 5, "system/10")
+
+        node = "host:demo-web:proc:10000"
+        with self.repo.connect() as conn:
+            alerts = conn.execute("SELECT id FROM lograph_numaflow_alerts WHERE node_id = %s", (node,)).fetchall()
+        self.assertEqual(len(alerts), 1)
+        # A later occurrence with identical contents has its own ID and must not leak into this alert.
+        self.send("system", 10, "system/10-again")
+        with self.repo.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM lograph_stream_records").fetchone()["n"], 4)
+            rows = conn.execute("SELECT * FROM lograph_alert_log_trace WHERE alert_id = %s "
+                                "ORDER BY record_seq, ordinal", (alerts[0]["id"],)).fetchall()
+        self.assertEqual(
+            [(row["source_record_id"], row["timing"]) for row in rows],
+            [
+                ("audit/5", "Earlier same-node match"),
+                ("audit/5", "Earlier same-node match"),
+                ("audit/6", "Earlier same-node match"),
+                ("system/10", "Evaluation trigger"),
+                ("system/10", "Evaluation trigger"),
+            ],
+        )
+        for row in rows:
+            source, index = row["source_record_id"].split("/")
+            self.assertEqual(row["original_record"], self.fixture[source][int(index)])
+            self.assertEqual(row["finding"]["source_record_ids"], [row["source_record_id"]])
+
+    def test_evaluation_trigger_without_a_direct_finding(self):
+        self.send("audit", 5)
+        self.send("audit", 6)
+        with self.repo.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.* FROM lograph_alert_log_trace t
+                JOIN lograph_numaflow_alerts a ON a.id = t.alert_id
+                JOIN lograph_stream_records trigger_record ON trigger_record.seq = a.trigger_seq
+                WHERE a.node_id = %s AND trigger_record.source_record_id = %s
+                ORDER BY t.record_seq, t.ordinal
+                """,
+                ("host:demo-web:file:/bin/bash", "audit/6"),
+            ).fetchall()
+        triggers = [row for row in rows if row["timing"] == "Evaluation trigger"]
+        self.assertEqual(len(triggers), 1)
+        self.assertEqual(triggers[0]["source_record_id"], "audit/6")
+        self.assertEqual(triggers[0]["original_record"], self.fixture["audit"][6])
+        self.assertIsNone(triggers[0]["finding"])
+        history = [row for row in rows if row["timing"] == "Earlier same-node match"]
+        self.assertEqual({row["source_record_id"] for row in history}, {"audit/5"})
+
+    @staticmethod
+    def drop_schema(repo, schema):
+        with repo.connect() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
