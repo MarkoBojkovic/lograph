@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -68,6 +69,8 @@ def run_local_pipeline(path: Path, config: RuntimeConfig, state_backend: str = "
     event_records: list[EventRiskRecord] = []
     alerts_by_node: dict[str, dict] = {}
     evidence: list[dict] = []
+    direct_findings_by_node: dict[str, list[dict]] = defaultdict(list)
+    prior_finding_counts: dict[str, int] = {}
 
     for index, event in enumerate(events, start=1):
         event_graph = build_provenance_graph((event,))
@@ -91,7 +94,13 @@ def run_local_pipeline(path: Path, config: RuntimeConfig, state_backend: str = "
             previous = alerts_by_node.get(node_key)
             if previous is None or float(alert_data["score"]) > float(previous["score"]):
                 alerts_by_node[node_key] = alert_data
-        evidence.extend(finding.to_dict() for finding in risk_result.evidence)
+                # Freeze the history at this alert, before appending this step's findings.
+                prior_finding_counts[node_key] = len(direct_findings_by_node[node_key])
+        for finding in risk_result.evidence:
+            item = finding.to_dict()
+            evidence.append(item)
+            if finding.source_record_ids:
+                direct_findings_by_node[finding.node_id].append(item)
         event_records.append(
             EventRiskRecord(
                 event_index=index,
@@ -105,6 +114,9 @@ def run_local_pipeline(path: Path, config: RuntimeConfig, state_backend: str = "
                 alert_count=len(risk_result.alerts),
             )
         )
+
+    for node_key, alert in alerts_by_node.items():
+        alert["prior_direct_evidence"] = direct_findings_by_node[node_key][:prior_finding_counts[node_key]]
 
     result = LocalPipelineResult(
         input_path=str(path),

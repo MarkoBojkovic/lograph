@@ -34,34 +34,41 @@ def build(exports, template, datasource):
     for alert in alerts:
         node = alert["node_id"]
         key = hashlib.sha256(node.encode()).hexdigest()
-        overview.append((key, node, alert["node_type"], alert["score"], ", ".join(alert["stages"])))
-        for index, item in enumerate(alert["evidence"], 1):
-            ids = item.get("source_record_ids", [])
-            indicators.append((key, index, item["source_type"], item["stage"], item["reason"], len(ids)))
-            for record_id in ids:
-                row = records[record_id]
-                refs.append((key, record_id))
-                used_records[record_id] = (record_id, row.get("@timestamp", ""), item["source_type"],
-                                          json.dumps(row, ensure_ascii=False, sort_keys=True))
+        indicators_by_record = {}
+        index = 0
+        for timing, findings in (("Earlier", alert.get("prior_direct_evidence", [])),
+                                 ("At alert", alert["evidence"])):
+            for item in findings:
+                index += 1
+                ids = item.get("source_record_ids", [])
+                indicators.append((key, index, timing, item["source_type"], item["stage"], item["reason"], len(ids)))
+                for record_id in ids:
+                    indicators_by_record.setdefault(record_id, []).append(str(index))
+                    row = records[record_id]
+                    used_records[record_id] = (record_id, row.get("@timestamp", ""), item["source_type"],
+                                              json.dumps(row, ensure_ascii=False, sort_keys=True))
+        for record_id, indexes in indicators_by_record.items():
+            refs.append((key, record_id, ", ".join(indexes)))
+        overview.append((key, node, alert["node_type"], alert["score"], ", ".join(alert["stages"]), len(indicators_by_record)))
 
     tables = [
-        values_table("alerts", ["alert_key","node_id","node_type","score","stages"], overview),
-        values_table("findings", ["alert_key","indicator","log_source","stage","reason","linked_logs"], indicators),
-        values_table("refs", ["alert_key","source_record_id"], refs),
+        values_table("alerts", ["alert_key","node_id","node_type","score","stages","distinct_logs"], overview),
+        values_table("findings", ["alert_key","indicator","timing","log_source","stage","reason","linked_logs"], indicators),
+        values_table("refs", ["alert_key","source_record_id","indicators"], refs),
         values_table("records", ["source_record_id","event_time","log_source","original_record"], used_records.values()),
     ]
     selected = "${alert:sqlstring}"
     queries = [
         f"WITH {tables[0]} SELECT * FROM alerts ORDER BY score DESC, node_id",
-        f"WITH {tables[1]} SELECT indicator, log_source, stage, reason, linked_logs FROM findings WHERE alert_key = {selected} ORDER BY indicator",
-        f"WITH {tables[2]}, {tables[3]} SELECT * FROM records WHERE source_record_id IN (SELECT source_record_id FROM refs WHERE alert_key = {selected}) ORDER BY event_time, source_record_id",
+        f"WITH {tables[1]} SELECT indicator, timing, log_source, stage, reason, linked_logs FROM findings WHERE alert_key = {selected} ORDER BY indicator",
+        f"WITH {tables[2]}, {tables[3]} SELECT indicators, event_time, log_source, original_record, source_record_id FROM refs JOIN records USING (source_record_id) WHERE alert_key = {selected} ORDER BY event_time, source_record_id",
     ]
     d = json.loads(template.read_text())
     d.update(uid="elfak-lograph-replay-v1", title="Lograph · local detector replay")
     d["templating"]["list"] = [v for v in d["templating"]["list"] if v["name"] == "alert"]
-    titles = ["Detector alerts · select a node", "Direct findings for selected alert", "Original records linked by direct findings"]
-    descriptions = ["Fixed local replay on synthetic inputs. All exported alerts are shown regardless of the time picker.",
-                    "Linked logs counts the original records referenced by each finding.",
+    titles = ["Detector alerts · select a node", "Findings for the selected alert", "Original records linked by direct findings"]
+    descriptions = ["Highest-scoring alert per node in the synthetic replay. Distinct logs counts linked original records.",
+                    "Earlier findings matched records for this node before the selected alert. At alert shows findings from the step that produced it. Graph profile findings can have zero linked logs.",
                     "Each original record appears once even when several findings refer to it."]
     for p, query, title, description in zip(d["panels"], queries, titles, descriptions, strict=True):
         p.update(title=title, description=description, datasource=datasource)
