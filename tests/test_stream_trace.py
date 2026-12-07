@@ -46,9 +46,58 @@ class StreamTraceTest(unittest.TestCase):
             "source_record_id": record_id or f"{source}/{index}",
             "payload": self.fixture[source][index],
         }
+        return self.deliver(envelope)
+
+    def deliver(self, record):
         # Construct a fresh worker to exercise recovery from database state on every delivery.
         worker = GraphRiskRuntimeProcessor(RuntimeConfig(database=self.database), RuntimeProcessorOptions("postgres"))
-        return process_value(worker, json.dumps(envelope).encode())
+        return process_value(worker, json.dumps(record).encode())
+
+    def test_flat_filebeat_record_reaches_alert_trace(self):
+        self.send("audit", 5)
+        self.send("audit", 6)
+        log = {"file": {"fingerprint": "file-one"}, "offset": 0}
+        record = {**self.fixture["system"][10], "agent": {"id": "test-agent"}, "log": log}
+        first = self.deliver(record)
+        self.assertEqual(first, self.deliver(record))
+        node = "host:demo-web:proc:10000"
+        with self.repo.connect() as conn:
+            triggers = conn.execute(
+                """SELECT DISTINCT t.alert_id, t.source_record_id, t.original_record
+                   FROM lograph_alert_log_trace t JOIN lograph_numaflow_alerts a ON a.id = t.alert_id
+                   WHERE a.node_id = %s AND t.timing = 'Evaluation trigger'""", (node,),
+            ).fetchall()
+        self.assertEqual(len(triggers), 1)
+        self.assertEqual(triggers[0]["original_record"], record)
+        self.assertTrue(triggers[0]["source_record_id"].startswith("filebeat:"))
+
+        # Same text at a new offset, in a new file, or from another agent is a distinct occurrence.
+        self.deliver({**record, "log": {**log, "offset": 256}})
+        self.deliver({**record, "log": {**log, "file": {"fingerprint": "file-two"}}})
+        self.deliver({**record, "agent": {"id": "second-agent"}})
+        with self.repo.connect() as conn:
+            count = conn.execute(
+                "SELECT count(*) AS n FROM lograph_stream_records WHERE source_record_id LIKE 'filebeat:%'"
+            ).fetchone()["n"]
+        self.assertEqual(count, 4)
+
+    def test_flat_filebeat_identity_validation(self):
+        record = {**self.fixture["system"][10], "agent": {"id": "test-agent"},
+                  "log": {"file": {"fingerprint": "file-one"}, "offset": 0}}
+        for change, field in [
+            ({"agent": {}}, "agent.id"),
+            ({"log": {"offset": 0}}, "log.file.fingerprint"),
+            ({"log": {**record["log"], "offset": False}}, "log.offset"),
+            ({"log": {**record["log"], "offset": -1}}, "log.offset"),
+        ]:
+            with self.subTest(field=field, change=change), self.assertRaises(ValueError) as error:
+                self.deliver({**record, **change})
+            self.assertIn(field, str(error.exception))
+
+        self.deliver({**self.fixture["system"][10], "source_record_id": "producer-id"})
+        with self.repo.connect() as conn:
+            ids = conn.execute("SELECT source_record_id FROM lograph_stream_records").fetchall()
+        self.assertEqual(ids, [{"source_record_id": "producer-id"}])
 
     def test_trace_survives_restart_and_retry(self):
         self.send("audit", 5)

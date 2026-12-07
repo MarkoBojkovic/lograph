@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "editable": true,
+  "id": null,
+  "uid": "lograph-stream-alerts",
+  "title": "Lograph · streaming alerts",
+  "version": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Traced alerts · select an alert ID",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "description": "The latest 100 traced alerts created during the selected time range. Select an ID to inspect its findings and original logs below.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT id::text AS alert_id, created_at, node_id, event_type, score\nFROM lograph_numaflow_alerts\nWHERE trigger_seq IS NOT NULL AND $__timeFilter(created_at)\nORDER BY created_at DESC, id DESC\nLIMIT 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "alert_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show findings and original logs",
+                    "url": "/d/lograph-stream-alerts/lograph-streaming-alerts?from=${__from}&to=${__to}&var-alert=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 2,
+      "title": "Direct findings · alert ${alert}",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "description": "Each row identifies the original record that matched the rule. Earlier matches provide history for the same node. A triggering input may have no direct finding on that node.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT timing, source_record_id, finding->>'source_type' AS log_source,\n       finding->>'stage' AS stage, finding->>'reason' AS reason\nFROM lograph_alert_log_trace\nWHERE alert_id = NULLIF(${alert:sqlstring}, '')::bigint\n  AND finding IS NOT NULL\nORDER BY record_seq, ordinal"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 3,
+      "title": "Original logs · alert ${alert}",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "description": "Each original input appears once. Evaluation trigger identifies the input being processed when the alert was raised. Earlier same-node matches provide historical context.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "SELECT DISTINCT ON (record_seq)\n       timing, original_record->>'@timestamp' AS log_time, source_record_id,\n       COALESCE(original_record->>'message', original_record #>> '{event,original}') AS message,\n       original_record::text AS original_record\nFROM lograph_alert_log_trace\nWHERE alert_id = NULLIF(${alert:sqlstring}, '')::bigint\nORDER BY record_seq, ordinal"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "alert",
+        "type": "textbox",
+        "label": "Alert ID",
+        "hide": 2,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      }
+    ]
+  },
+  "__inputs": [
+    {
+      "name": "DS_POSTGRES",
+      "label": "Lograph PostgreSQL",
+      "description": "Database containing the Lograph trace schema",
+      "type": "datasource",
+      "pluginId": "grafana-postgresql-datasource",
+      "pluginName": "PostgreSQL"
+    }
+  ]
+}

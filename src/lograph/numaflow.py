@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -39,16 +40,50 @@ def process_value(processor: GraphRiskRuntimeProcessor, value: bytes) -> list[by
     return [message.to_json_bytes() for message in outputs]
 
 
+def _filebeat_record_id(record: dict) -> str:
+    agent = record.get("agent")
+    log = record.get("log")
+    file = log.get("file") if isinstance(log, dict) else None
+    agent_id = agent.get("id") if isinstance(agent, dict) else None
+    fingerprint = file.get("fingerprint") if isinstance(file, dict) else None
+    offset = log.get("offset") if isinstance(log, dict) else None
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise ValueError("Filebeat tracing requires a non-empty agent.id")
+    if not isinstance(fingerprint, str) or not fingerprint.strip():
+        raise ValueError("Filebeat tracing requires a non-empty log.file.fingerprint")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("Filebeat tracing requires a non-negative integer log.offset")
+    # Encode the three fields separately so embedded separators cannot make two IDs coincide.
+    identity = json.dumps([agent_id, fingerprint, offset], separators=(",", ":")).encode("utf-8")
+    return "filebeat:" + hashlib.sha256(identity).hexdigest()
+
+
+def _trace_envelope(value: bytes) -> dict:
+    record = json.loads(value)
+    if not isinstance(record, dict):
+        raise ValueError("stream tracing requires a JSON object")
+    if "payload" in record:
+        if not isinstance(record["payload"], dict):
+            raise ValueError("stream tracing requires an envelope with a payload object")
+        envelope = record
+    else:
+        # Preserve the flat input verbatim as the original record shown in Grafana.
+        record_id = record["source_record_id"] if "source_record_id" in record else _filebeat_record_id(record)
+        envelope = {"source_record_id": record_id, "payload": record}
+        if "key" in record:
+            envelope["key"] = record["key"]
+    record_id = envelope.get("source_record_id")
+    if not isinstance(record_id, str) or not record_id.strip():
+        raise ValueError("stream tracing requires a stable source_record_id for each occurrence")
+    return envelope
+
+
 def _process_traced_value(processor: GraphRiskRuntimeProcessor, value: bytes, persist_alerts: bool) -> bytes:
     repository = processor.repository
     if repository is None:
         raise ValueError("stream tracing requires the postgres state backend")
-    envelope = json.loads(value)
-    if not isinstance(envelope, dict) or not isinstance(envelope.get("payload"), dict):
-        raise ValueError("stream tracing requires an envelope with a payload object")
-    record_id = envelope.get("source_record_id")
-    if not isinstance(record_id, str) or not record_id.strip():
-        raise ValueError("stream tracing requires a stable source_record_id for each occurrence")
+    envelope = _trace_envelope(value)
+    record_id = envelope["source_record_id"]
     message = RuntimeInputMessage.from_mapping(envelope)
 
     def evaluate(transaction: PostgresStateRepository) -> dict:
@@ -94,8 +129,8 @@ def adapter_schema() -> dict[str, Any]:
             "LOGRAPH_INIT_DB": "true|false; create required PostgreSQL tables on startup when true",
             "LOGRAPH_PERSIST_ALERTS": "true|false; default true, inserts alerts into lograph_numaflow_alerts",
             "LOGRAPH_TRACE_RECORDS": "default false; enable only on an isolated Postgres-backed stream. "
-                                    "Requires envelope {source_record_id, source_type, payload}; use a stable "
-                                    "ID per occurrence, for example namespaced Kafka topic/partition/offset.",
+                                    "Accepts an explicit source_record_id or derives one for flat Filebeat "
+                                    "records from agent.id, log.file.fingerprint, and log.offset.",
             "LOGRAPH_SCHEMA_PATH": "optional SQL schema path; image default is /app/sql/001_init_graph.sql",
             "LOGRAPH_ALERT_THRESHOLD": "float in [0,1]; optional graph-risk threshold override",
             "POSTGRES_HOST": "PostgreSQL service DNS name or host",
