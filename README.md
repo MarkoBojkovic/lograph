@@ -4,7 +4,9 @@ Trace a security alert back to the original log messages that explain it. LoGrap
 
 **[Download the ZIP](https://github.com/MarkoBojkovic/lograph/archive/refs/heads/master.zip)** · [Open the running demo](http://127.0.0.1:3030/)
 
-## Run the demo
+**Running on Kubernetes?** Follow the [one-command Numaflow test](numaflow-test/README.md). It uses a temporary Kafka broker, PostgreSQL and Grafana with synthetic events.
+
+## Run the local Docker demo
 
 1. Start [Docker Desktop](https://www.docker.com/products/docker-desktop/) or Docker Engine with a recent Docker Compose plugin. The first run needs internet access to download images and dependencies.
 2. Extract the ZIP. Open a terminal in the extracted folder containing `compose.yaml` and run

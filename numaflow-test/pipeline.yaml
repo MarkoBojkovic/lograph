@@ -1,0 +1,60 @@
+# Rendered by run.py. This is independent of the faculty's data pipelines.
+apiVersion: numaflow.numaproj.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: lograph-trace-test
+spec:
+  interStepBufferServiceName: default
+  vertices:
+    - name: in
+      scale: {min: 1, max: 1}
+      source:
+        kafka:
+          brokers: ["lograph-trace-test:9092"]
+          topic: lograph-test-events
+          consumerGroup: lograph-test-reader
+          config: |
+            auto.offset.reset: earliest
+    - name: lograph
+      scale: {min: 1, max: 1}
+      volumes:
+        - name: bundle
+          configMap: {name: lograph-trace-test}
+        - name: deps
+          emptyDir: {}
+      udf:
+        container:
+          image: python:3.13-slim
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              python -m pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: \
+                --target=/tmp/deps 'psycopg[binary]==3.3.4' 'pynumaflow==0.12.0'
+              exec python -m lograph.numaflow
+          volumeMounts:
+            - {name: bundle, mountPath: /bundle, readOnly: true}
+            - {name: deps, mountPath: /tmp}
+          env:
+            - {name: PYTHONPATH, value: "/bundle/source.zip:/tmp/deps"}
+            - {name: LOGRAPH_STATE_BACKEND, value: postgres}
+            - {name: LOGRAPH_INIT_DB, value: "true"}
+            - {name: LOGRAPH_TRACE_RECORDS, value: "true"}
+            - {name: LOGRAPH_PERSIST_ALERTS, value: "true"}
+            - {name: LOGRAPH_EVIDENCE_RULES, value: /bundle/evidence_rules.toml}
+            - {name: LOGRAPH_SCHEMA_PATH, value: /bundle/001_init_graph.sql}
+            - {name: POSTGRES_HOST, value: lograph-trace-test}
+            - {name: POSTGRES_DB, value: demo}
+            - {name: POSTGRES_USER, value: postgres}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: lograph-trace-test, key: owner}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+    - name: out
+      scale: {min: 1, max: 1}
+      sink:
+        log: {}
+  edges:
+    - {from: in, to: lograph}
+    - {from: lograph, to: out}

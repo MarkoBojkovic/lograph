@@ -1,0 +1,117 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lograph-trace-test
+spec:
+  podSelector:
+    matchLabels: {app: lograph-trace-test}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {numaflow.numaproj.io/pipeline-name: lograph-trace-test, numaflow.numaproj.io/vertex-name: in}
+        - podSelector:
+            matchLabels: {app: lograph-trace-test}
+      ports: [{protocol: TCP, port: 9092}]
+    - from:
+        - podSelector:
+            matchLabels: {numaflow.numaproj.io/pipeline-name: lograph-trace-test, numaflow.numaproj.io/vertex-name: lograph}
+      ports: [{protocol: TCP, port: 5432}]
+---
+# One ephemeral pod. Only the mapper and source need cluster-internal DNS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: lograph-trace-test
+spec:
+  selector: {app: lograph-trace-test}
+  ports:
+    - {name: kafka, port: 9092}
+    - {name: postgres, port: 5432}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lograph-trace-test
+  labels: {app: lograph-trace-test}
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  volumes:
+    - name: bundle
+      configMap: {name: lograph-trace-test}
+    - name: pg
+      emptyDir: {}
+    - name: messages
+      emptyDir: {}
+    - name: grafana
+      emptyDir: {}
+  securityContext: {fsGroup: 1000}
+  containers:
+    - name: kafka
+      image: apache/kafka:3.9.1
+      env:
+        - {name: KAFKA_NODE_ID, value: "1"}
+        - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+        - {name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://127.0.0.1:9093"}
+        - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://lograph-trace-test:9092"}
+        - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@127.0.0.1:9093"}
+        - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER}
+        - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"}
+        - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+        - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
+        - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+        - {name: KAFKA_LOG_DIRS, value: /data/kafka}
+        - {name: KAFKA_HEAP_OPTS, value: "-Xms128m -Xmx384m"}
+      volumeMounts:
+        - {name: messages, mountPath: /data}
+      readinessProbe:
+        tcpSocket: {port: 9092}
+        periodSeconds: 3
+      resources:
+        requests: {cpu: 200m, memory: 512Mi}
+        limits: {memory: 1536Mi}
+    - name: postgres
+      image: postgres:16-alpine
+      env:
+        - {name: POSTGRES_DB, value: demo}
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: lograph-trace-test, key: owner}
+        - name: VIEWER_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: lograph-trace-test, key: viewer}
+      volumeMounts:
+        - {name: pg, mountPath: /var/lib/postgresql/data}
+        - {name: bundle, mountPath: /docker-entrypoint-initdb.d/viewer.sql, subPath: viewer.sql, readOnly: true}
+      readinessProbe:
+        tcpSocket: {port: 5432}
+        periodSeconds: 3
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {memory: 512Mi}
+    - name: grafana
+      image: grafana/grafana:13.3.2
+      env:
+        - {name: GF_SERVER_HTTP_ADDR, value: "127.0.0.1"}
+        - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "true"}
+        - {name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Viewer}
+        - {name: GF_AUTH_DISABLE_LOGIN_FORM, value: "true"}
+        - {name: GF_AUTH_BASIC_ENABLED, value: "false"}
+        - {name: GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION, value: "true"}
+        - {name: GF_PLUGINS_PREINSTALL_DISABLED, value: "true"}
+        - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+        - {name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false"}
+        - {name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES, value: "false"}
+        - {name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: /etc/lograph/dashboards/alerts.json}
+        - name: VIEWER_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: lograph-trace-test, key: viewer}
+      volumeMounts:
+        - {name: grafana, mountPath: /var/lib/grafana}
+        - {name: bundle, mountPath: /etc/lograph/dashboards/alerts.json, subPath: alerts.json, readOnly: true}
+        - {name: bundle, mountPath: /etc/grafana/provisioning/dashboards/demo.yaml, subPath: provider.yaml, readOnly: true}
+        - {name: bundle, mountPath: /etc/grafana/provisioning/datasources/demo.yaml, subPath: datasource.yaml, readOnly: true}
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {memory: 512Mi}
