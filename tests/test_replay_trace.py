@@ -5,7 +5,7 @@ from pathlib import Path
 
 from lograph.config import RuntimeConfig
 from lograph.pipeline import run_local_pipeline
-from lograph.synthetic import write_synthetic_scenarios
+from synthetic import write_synthetic_scenarios
 
 
 class ReplayTraceTest(unittest.TestCase):

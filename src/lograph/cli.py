@@ -18,7 +18,6 @@ from lograph.runtime import (
     runtime_output_schema,
 )
 from lograph.storage.postgres import PostgresStateRepository, apply_graph_schema, graph_schema_path
-from lograph.synthetic import write_synthetic_scenarios
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -54,15 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     process_parser.add_argument("--state-backend", choices=("memory", "postgres"), default="memory")
     process_parser.set_defaults(handler=_handle_process)
 
-    synthetic_parser = subparsers.add_parser("synthetic", help="Synthetic scenario helpers")
-    synthetic_parser.set_defaults(handler=_handle_synthetic_missing)
-    synthetic_subparsers = synthetic_parser.add_subparsers(dest="synthetic_command")
-    synthetic_write_parser = synthetic_subparsers.add_parser("write", help="Write deterministic benign/malicious grouped JSON logs")
-    synthetic_write_parser.add_argument("--output-dir", type=Path, default=Path("data/synthetic"))
-    synthetic_write_parser.add_argument("--format", choices=("text", "json"), default="text")
-    synthetic_write_parser.set_defaults(handler=_handle_synthetic_write)
-
-    runtime_parser = subparsers.add_parser("runtime", help="Streaming runtime helpers for future Numaflow deployment")
+    runtime_parser = subparsers.add_parser("runtime", help="Streaming runtime helpers for Numaflow")
     runtime_parser.set_defaults(handler=_handle_runtime_missing)
     runtime_subparsers = runtime_parser.add_subparsers(dest="runtime_command")
     runtime_schema_parser = runtime_subparsers.add_parser("schema", help="Print runtime input/output schemas")
@@ -158,26 +149,6 @@ def _handle_process(args: argparse.Namespace, config) -> int:
         print(json.dumps(result_to_dict(artifacts.result), indent=2, sort_keys=True))
     else:
         _print_process_result(artifacts.result, args.export_dir)
-    return 0
-
-
-def _handle_synthetic_missing(_args: argparse.Namespace, _config) -> int:
-    print("missing synthetic command: use write", file=sys.stderr)
-    return 2
-
-
-def _handle_synthetic_write(args: argparse.Namespace, _config) -> int:
-    try:
-        summary = write_synthetic_scenarios(args.output_dir)
-    except Exception as exc:
-        print(f"synthetic generation failed: {exc}", file=sys.stderr)
-        return 1
-    if args.format == "json":
-        print(json.dumps(summary.to_dict(), indent=2, sort_keys=True))
-    else:
-        print(f"output_dir={summary.output_dir}")
-        for filename, counts in summary.files.items():
-            print(f"{filename}=" + json.dumps(counts, sort_keys=True))
     return 0
 
 

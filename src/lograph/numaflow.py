@@ -9,7 +9,7 @@ from typing import Any
 
 from lograph.config import load_config
 from lograph.runtime import GraphRiskRuntimeProcessor, RuntimeInputMessage, RuntimeProcessorOptions
-from lograph.storage.postgres import PostgresStateRepository
+from lograph.storage.postgres import PostgresStateRepository, RecordConflict
 
 LOGGER = logging.getLogger(__name__)
 
@@ -78,11 +78,18 @@ def _trace_envelope(value: bytes) -> dict:
     return envelope
 
 
+class InvalidTraceInput(ValueError):
+    """The record cannot be identified, even if delivered again."""
+
+
 def _process_traced_value(processor: GraphRiskRuntimeProcessor, value: bytes, persist_alerts: bool) -> bytes:
     repository = processor.repository
     if repository is None:
         raise ValueError("stream tracing requires the postgres state backend")
-    envelope = _trace_envelope(value)
+    try:
+        envelope = _trace_envelope(value)
+    except ValueError as exc:
+        raise InvalidTraceInput(str(exc)) from exc
     record_id = envelope["source_record_id"]
     message = RuntimeInputMessage.from_mapping(envelope)
 
@@ -100,8 +107,16 @@ def build_mapper_handler(processor: GraphRiskRuntimeProcessor):
     def handler(keys: list[str], datum) -> Any:
         from pynumaflow.mapper import Message, Messages
 
-        outputs = process_value(processor, datum.value)
         messages = Messages()
+        try:
+            outputs = process_value(processor, datum.value)
+        except (InvalidTraceInput, RecordConflict) as exc:
+            # Retrying an invalid identity blocks the stream. Never log the input.
+            # If counting the failure fails, propagate the DB error for retry.
+            reason = "id_conflict" if isinstance(exc, RecordConflict) else "invalid_input"
+            processor.repository.count_rejection(reason)
+            LOGGER.warning("Rejected one Kafka delivery (%s)", reason)
+            return messages
         for output in outputs:
             messages.append(Message(value=output, keys=keys))
         return messages

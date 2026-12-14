@@ -63,8 +63,20 @@ def apply_graph_schema(database: DatabaseConfig) -> subprocess.CompletedProcess[
     )
 
 
+class RecordConflict(ValueError):
+    """A stable producer ID was reused for different contents."""
+
+
+def _schema_options() -> dict[str, str]:
+    schema = os.environ.get("LOGRAPH_SCHEMA")
+    if schema is None:
+        return {}  # CLI and tests can still supply their own PGOPTIONS.
+    if schema != "lograph_trace":
+        raise ValueError("LOGRAPH_SCHEMA must be lograph_trace")
+    return {"options": "-csearch_path=lograph_trace"}
+
+
 def ensure_graph_schema(database: DatabaseConfig) -> None:
-    
     sql = graph_schema_path().read_text(encoding="utf-8")
     with psycopg.connect(
         host=database.host,
@@ -72,7 +84,19 @@ def ensure_graph_schema(database: DatabaseConfig) -> None:
         dbname=database.database,
         user=database.user,
         password=database.password or None,
+        **_schema_options(),
     ) as conn, conn.cursor() as cur:
+        if _schema_options():
+            cur.execute("SELECT pg_get_userbyid(nspowner) = current_user "
+                        "FROM pg_namespace WHERE nspname = 'lograph_trace'")
+            owner = cur.fetchone()
+            if owner is None:
+                cur.execute("CREATE SCHEMA lograph_trace")
+            elif not owner[0]:
+                raise RuntimeError("The database writer must own schema lograph_trace")
+            cur.execute("SELECT current_schema()")
+            if cur.fetchone()[0] != "lograph_trace":
+                raise RuntimeError("Refusing to initialize outside lograph_trace")
         cur.execute(sql)
         conn.commit()
 
@@ -95,6 +119,7 @@ class PostgresStateRepository:
             user=self.database.user,
             password=self.database.password or None,
             row_factory=dict_row,
+            **_schema_options(),
         )
 
     def ping(self) -> bool:
@@ -107,7 +132,7 @@ class PostgresStateRepository:
         with self._session() as conn, conn.cursor() as cur:
             cur.execute("SELECT to_regclass('lograph_stream_records') AS records")
             if cur.fetchone()["records"] is not None:
-                cur.execute("TRUNCATE lograph_stream_records RESTART IDENTITY CASCADE")
+                cur.execute("TRUNCATE lograph_stream_records, lograph_activity RESTART IDENTITY CASCADE")
             cur.execute(
                 """
                 TRUNCATE TABLE
@@ -189,6 +214,18 @@ class PostgresStateRepository:
                     ),
                 )
 
+    @staticmethod
+    def _count_delivery(cur, outcome: str) -> None:
+        cur.execute("""
+            INSERT INTO lograph_activity (minute, outcome, total)
+            VALUES (date_trunc('minute', now()), %s, 1)
+            ON CONFLICT (minute, outcome) DO UPDATE SET total = lograph_activity.total + 1
+        """, (outcome,))
+
+    def count_rejection(self, reason: str) -> None:
+        with self.connect() as conn, conn.cursor() as cur:
+            self._count_delivery(cur, reason)
+
     def process_stream_record(
         self,
         record_id: str,
@@ -209,7 +246,7 @@ class PostgresStateRepository:
             existing = cur.fetchone()
             if existing is not None:
                 if not existing["same_input"]:
-                    raise ValueError("source_record_id already belongs to a different input")
+                    raise RecordConflict("source_record_id already belongs to a different input")
                 return existing["response"]
 
             cur.execute(
@@ -229,6 +266,7 @@ class PostgresStateRepository:
             if persist_alerts:
                 transaction.persist_numaflow_alerts(output, trigger_seq=seq)
             cur.execute("UPDATE lograph_stream_records SET response = %s WHERE seq = %s", (Jsonb(output), seq))
+            self._count_delivery(cur, output["status"])
             return output
 
     def persist_numaflow_alerts(self, output: dict, trigger_seq: int | None = None) -> int:

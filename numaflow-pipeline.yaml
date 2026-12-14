@@ -1,83 +1,77 @@
+# Render with ./deploy.sh. Adjust existing service addresses and Secret names here.
 apiVersion: numaflow.numaproj.io/v1alpha1
 kind: Pipeline
 metadata:
-  name: lograph-pipeline
-  namespace: numaflow-dev
+  name: lograph-trace
+  labels:
+    lograph-deployment: continuous
 spec:
+  interStepBufferServiceName: __ISB_SERVICE__
+  lifecycle:
+    desiredPhase: Running
+    pauseGracePeriodSeconds: 90
   vertices:
     - name: in
+      scale: {min: 1, max: 1}
       source:
         kafka:
-          brokers:
-            - sentai-kafka-kafka-bootstrap.strimzi:9092
+          brokers: ["sentai-kafka-kafka-bootstrap.strimzi:9092"]
           topic: ml-input-logs
-          consumerGroup: lograph-consumer
-          tls: null
-          sasl: null
+          consumerGroup: lograph-trace-v1
           config: |
             auto.offset.reset: latest
-      scale:
-        min: 1
-        max: 1
-      updateStrategy: {}
-
+            allow.auto.create.topics: false
     - name: lograph
+      scale: {min: 1, max: 1}
+      volumes:
+        - name: code
+          configMap: {name: __CODE_BUNDLE__}
+        - name: runtime
+          emptyDir: {}
+      initContainers:
+        - name: prepare-lograph
+          image: python:3.13-slim
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              cd /app
+              tar xzf /bundle/source.tgz
+              python deploy/install.py
+          volumeMounts:
+            - {name: code, mountPath: /bundle, readOnly: true}
+            - {name: runtime, mountPath: /app}
       udf:
         container:
-          image: diplomskitest/lograph-numaflow:0.1.0
-          imagePullPolicy: Always
+          image: python:3.13-slim
+          command: ["python", "-m", "lograph.numaflow"]
+          volumeMounts:
+            - {name: runtime, mountPath: /app, readOnly: true}
           env:
-            - name: LOGRAPH_STATE_BACKEND
-              value: "postgres"
-            - name: LOGRAPH_INIT_DB
-              value: "true"
-            - name: LOGRAPH_PERSIST_ALERTS
-              value: "true"
-            - name: LOGRAPH_EVIDENCE_RULES
-              value: "/app/config/evidence_rules.toml"
-            - name: LOGRAPH_SCHEMA_PATH
-              value: "/app/sql/001_init_graph.sql"
-            - name: POSTGRES_HOST
-              value: "postgres.storage.svc.cluster.local"
-            - name: POSTGRES_PORT
-              value: "5432"
-            - name: POSTGRES_DB
-              value: "postgres"
+            - {name: PYTHONPATH, value: "/app/src:/app/deps"}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: LOGRAPH_STATE_BACKEND, value: postgres}
+            - {name: LOGRAPH_INIT_DB, value: "true"}
+            - {name: LOGRAPH_TRACE_RECORDS, value: "true"}
+            - {name: LOGRAPH_PERSIST_ALERTS, value: "true"}
+            - {name: LOGRAPH_EVIDENCE_RULES, value: /app/config/evidence_rules.toml}
+            - {name: LOGRAPH_SCHEMA_PATH, value: /app/sql/001_init_graph.sql}
+            - {name: LOGRAPH_SCHEMA, value: lograph_trace}
+            - {name: POSTGRES_HOST, value: postgres.storage.svc.cluster.local}
+            - {name: POSTGRES_PORT, value: "5432"}
+            - {name: POSTGRES_DB, value: postgres}
             - name: POSTGRES_USER
               valueFrom:
-                secretKeyRef:
-                  name: postgres-secret
-                  key: POSTGRES_USER
+                secretKeyRef: {name: postgres-secret, key: POSTGRES_USER}
             - name: POSTGRES_PASSWORD
               valueFrom:
-                secretKeyRef:
-                  name: postgres-secret
-                  key: POSTGRES_PASSWORD
+                secretKeyRef: {name: postgres-secret, key: POSTGRES_PASSWORD}
           resources:
-            requests:
-              cpu: 500m
-              memory: 512Mi
-            limits:
-              cpu: "1"
-              memory: 1Gi
-        groupBy: null
-      scale:
-        min: 1
-        max: 1
-      updateStrategy: {}
-
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
     - name: out
+      scale: {min: 1, max: 1}
       sink:
-        log: {}
-      scale:
-        min: 1
-        max: 1
-      updateStrategy: {}
-
+        blackhole: {}
   edges:
-    - from: in
-      to: lograph
-      conditions: null
-    - from: lograph
-      to: out
-      conditions: null
+    - {from: in, to: lograph}
+    - {from: lograph, to: out}

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS lograph_stream_records (
     seq BIGSERIAL PRIMARY KEY,
     source_record_id TEXT NOT NULL UNIQUE,
     input_message JSONB NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     response JSONB
 );
 
@@ -94,3 +95,19 @@ SELECT a.id, r.seq, f.ordinal, r.source_record_id, 'Earlier same-node match',
 FROM lograph_numaflow_alerts a
 JOIN lograph_stream_findings f ON f.node_id = a.node_id AND f.record_seq < a.trigger_seq
 JOIN lograph_stream_records r ON r.seq = f.record_seq;
+
+-- Existing rows have no known ingestion time. Only new records get a timestamp.
+ALTER TABLE lograph_stream_records ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ;
+ALTER TABLE lograph_stream_records ALTER COLUMN received_at SET DEFAULT now();
+CREATE INDEX IF NOT EXISTS lograph_stream_received ON lograph_stream_records(received_at);
+
+-- Dashboards scan small per-minute counters instead of every input JSON document.
+CREATE TABLE IF NOT EXISTS lograph_activity (
+    minute TIMESTAMPTZ NOT NULL,
+    outcome TEXT NOT NULL,
+    total BIGINT NOT NULL,
+    PRIMARY KEY (minute, outcome)
+);
+CREATE OR REPLACE VIEW lograph_alert_list AS
+SELECT id, created_at, node_id, node_type, event_type, score, explanation_path, trigger_seq
+FROM lograph_numaflow_alerts WHERE trigger_seq IS NOT NULL;

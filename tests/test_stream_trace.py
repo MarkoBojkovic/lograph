@@ -2,23 +2,27 @@ import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 from psycopg import sql
 
 from lograph.config import DatabaseConfig, RuntimeConfig
-from lograph.numaflow import process_value
+from lograph.numaflow import build_mapper_handler, process_value
 from lograph.runtime import GraphRiskRuntimeProcessor, RuntimeProcessorOptions
 from lograph.storage.postgres import PostgresStateRepository
-from lograph.synthetic import write_synthetic_scenarios
+from synthetic import write_synthetic_scenarios
 
 
 @unittest.skipUnless(os.getenv("LOGRAPH_TEST_PGHOST"), "set LOGRAPH_TEST_PGHOST for the Postgres integration test")
 class StreamTraceTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("LOGRAPH_SCHEMA", None)
         self.database = DatabaseConfig(
             host=os.environ["LOGRAPH_TEST_PGHOST"],
             port=int(os.getenv("PGPORT", "5432")),
@@ -52,6 +56,30 @@ class StreamTraceTest(unittest.TestCase):
         # Construct a fresh worker to exercise recovery from database state on every delivery.
         worker = GraphRiskRuntimeProcessor(RuntimeConfig(database=self.database), RuntimeProcessorOptions("postgres"))
         return process_value(worker, json.dumps(record).encode())
+
+    @unittest.skipUnless(find_spec("pynumaflow"), "requires the numaflow extra")
+    def test_mapper_counts_rejections_and_continues(self):
+        worker = GraphRiskRuntimeProcessor(RuntimeConfig(database=self.database), RuntimeProcessorOptions("postgres"))
+        handler = build_mapper_handler(worker)
+
+        def send(value):
+            handler([], SimpleNamespace(value=value))
+
+        record = {"source_record_id": "first", "source_type": "audit", "payload": self.fixture["audit"][5]}
+        send(json.dumps(record).encode())
+        send(json.dumps(record).encode())
+        with self.assertLogs("lograph.numaflow", level="WARNING"):
+            send(b"bad JSON")
+            send(b"{}")
+            send(json.dumps({**record, "payload": self.fixture["audit"][6]}).encode())
+        send(json.dumps({**record, "source_record_id": "next"}).encode())
+        with self.repo.connect() as conn:
+            counts = conn.execute("SELECT outcome, sum(total) AS n FROM lograph_activity GROUP BY outcome")
+            self.assertEqual({row["outcome"]: row["n"] for row in counts},
+                             {"processed": 2, "invalid_input": 2, "id_conflict": 1})
+        with patch.object(PostgresStateRepository, "count_rejection", side_effect=RuntimeError("DB failure")):
+            with self.assertRaisesRegex(RuntimeError, "DB failure"):
+                send(b"{}")
 
     def test_flat_filebeat_record_reaches_alert_trace(self):
         self.send("audit", 5)
