@@ -1,0 +1,15 @@
+.DS_Store
+.idea/
+.venv/
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+out/
+downloads/
+.state/
+.backup/
+*.dump
+*.log

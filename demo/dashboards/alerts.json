@@ -1,0 +1,708 @@
+{
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "editable": false,
+  "id": null,
+  "uid": "lograph-stream-alerts",
+  "title": "LoGraph · Alert investigation",
+  "version": 1,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "refresh": "",
+  "panels": [
+    {
+      "id": 5,
+      "title": "Alert #${alert} · what LoGraph flagged",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "description": "The ID is assigned by PostgreSQL. Each alert scores a single graph node. A higher score indicates higher estimated risk.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Score"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Host"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 126
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Subject"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n    SELECT * FROM lograph_numaflow_alerts\n    WHERE id = NULLIF(${alert:sqlstring}, '')::bigint\n), trace AS (\n    SELECT t.* FROM lograph_alert_log_trace t JOIN chosen a ON a.id=t.alert_id\n)\n\nSELECT CASE a.node_type\n    WHEN 'process' THEN 'Process ' || split_part(a.node_id, ':proc:', 2)\n    WHEN 'file' THEN 'File ' || split_part(a.node_id, ':file:', 2)\n    ELSE a.node_id END AS \"Subject\", round(a.score::numeric,3) AS \"Score\",\n       split_part(a.node_id,':',2) AS \"Host\",\n       CASE WHEN EXISTS (SELECT 1 FROM trace WHERE timing='Evaluation trigger' AND finding IS NOT NULL)\n            THEN 'Direct finding in trigger log'\n            ELSE 'Graph context only in trigger log' END AS \"Evidence for this subject\"\nFROM chosen a"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Original messages · trigger first, then earlier context",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "description": "Trigger is the input LoGraph was processing when it raised this alert. Earlier messages contain findings for the same subject and may belong to other incidents.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Role"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time (UTC)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Message"
+            },
+            "properties": [
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.inspect",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n    SELECT * FROM lograph_numaflow_alerts\n    WHERE id = NULLIF(${alert:sqlstring}, '')::bigint\n), trace AS (\n    SELECT t.* FROM lograph_alert_log_trace t JOIN chosen a ON a.id=t.alert_id\n)\n\nSELECT DISTINCT ON (record_seq)\n       CASE WHEN timing='Evaluation trigger' THEN 'Trigger' ELSE 'Earlier' END AS \"Role\",\n       (original_record->>'@timestamp')::timestamptz AS \"Time (UTC)\",\n       coalesce(original_record->>'message',original_record #>> '{event,original}') AS \"Message\"\nFROM trace ORDER BY record_seq DESC,ordinal"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "What the detector found on this subject",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 8
+      },
+      "description": "Several rules can match one message. Stage labels describe detector rules. They do not establish that the activity succeeded.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Role"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time (UTC)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Stage"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 175
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Detector finding"
+            },
+            "properties": [
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n    SELECT * FROM lograph_numaflow_alerts\n    WHERE id = NULLIF(${alert:sqlstring}, '')::bigint\n), trace AS (\n    SELECT t.* FROM lograph_alert_log_trace t JOIN chosen a ON a.id=t.alert_id\n)\n\nSELECT CASE WHEN timing='Evaluation trigger' THEN 'Trigger' ELSE 'Earlier' END AS \"Role\",\n       (original_record->>'@timestamp')::timestamptz AS \"Time (UTC)\",\n       coalesce(replace(finding->>'stage','_',' '),'Graph context') AS \"Stage\",\n       coalesce(finding->>'reason','No direct rule match for this subject in the trigger log.') AS \"Detector finding\"\nFROM trace ORDER BY record_seq DESC,ordinal"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Graph explanation · selected subject and related nodes",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 4
+      },
+      "description": "LoGraph follows parent links from the selected subject. This path explains risk propagation, not the order of events.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "wrapText": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n    SELECT * FROM lograph_numaflow_alerts\n    WHERE id = NULLIF(${alert:sqlstring}, '')::bigint\n), trace AS (\n    SELECT t.* FROM lograph_alert_log_trace t JOIN chosen a ON a.id=t.alert_id\n)\n\nSELECT string_agg(regexp_replace(n.node, '^host:[^:]+:', ''), '  →  ' ORDER BY n.pos) AS \"Graph path\"\nFROM chosen a CROSS JOIN LATERAL jsonb_array_elements_text(a.explanation_path)\n    WITH ORDINALITY AS n(node,pos) GROUP BY a.id"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "title": "All local alerts in the selected period · choose another subject",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 7
+      },
+      "description": "The time picker controls this list. The selected alert above stays pinned by ID. During a replay the processing date differs from the original log date.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Alert ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Inspect alert and source logs",
+                    "url": "/d/lograph-stream-alerts/lograph-streaming-alerts?orgId=1&var-ip=${ip:percentencode}&var-alert=${__data.fields[\"Alert ID\"]}&from=${__data.fields[\"start_ms\"]}&to=${__data.fields[\"end_ms\"]}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 82
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Flow"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 59
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Subject"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Inspect alert and source logs",
+                    "url": "/d/lograph-stream-alerts/lograph-streaming-alerts?orgId=1&var-ip=${ip:percentencode}&var-alert=${__data.fields[\"Alert ID\"]}&from=${__data.fields[\"start_ms\"]}&to=${__data.fields[\"end_ms\"]}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 172
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Score"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.width",
+                "value": 68
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Log time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lag (s)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 78
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "start_ms"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "end_ms"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Processed (UTC)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:YYYY-MM-DD HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 193
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "\nSELECT a.id::text AS \"Alert ID\", CASE a.node_type\n    WHEN 'process' THEN 'Process ' || split_part(a.node_id, ':proc:', 2)\n    WHEN 'file' THEN 'File ' || split_part(a.node_id, ':file:', 2)\n    ELSE a.node_id END AS \"Subject\", round(a.score::numeric,3) AS \"Score\",\n       a.event_type AS \"Trigger event\", a.created_at AS \"Processed (UTC)\", floor(extract(epoch from a.created_at)*1000)::bigint - 300000 AS start_ms,\n       floor(extract(epoch from a.created_at)*1000)::bigint + 300000 AS end_ms\nFROM lograph_numaflow_alerts a WHERE a.trigger_seq IS NOT NULL AND $__timeFilter(a.created_at)\nORDER BY a.created_at DESC, a.id LIMIT 100"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Technical details · original JSON and Filebeat IDs",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 7,
+          "title": "Full original records · alert #${alert}",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 32,
+            "w": 24,
+            "h": 7
+          },
+          "description": "Inspect a cell for the full Filebeat-style test record or its stable ID.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "inspect": true
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "lograph-local-pg"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "WITH chosen AS (\n    SELECT * FROM lograph_numaflow_alerts\n    WHERE id = NULLIF(${alert:sqlstring}, '')::bigint\n), trace AS (\n    SELECT t.* FROM lograph_alert_log_trace t JOIN chosen a ON a.id=t.alert_id\n)\n\nSELECT DISTINCT ON (record_seq) timing, source_record_id, original_record::text AS original_record\nFROM trace ORDER BY record_seq DESC,ordinal"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "title": "Filebeat identity · alert ${alert}",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 39,
+            "w": 24,
+            "h": 7
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "description": "Simulated agent and file metadata from the original JSON. LoGraph derives the full ID on receipt.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "lograph-local-pg"
+              },
+              "format": "table",
+              "editorMode": "code",
+              "rawQuery": true,
+              "rawSql": "SELECT DISTINCT ON (record_seq)\n       original_record #>> '{log,file,path}' AS \"log.file.path\",\n       (original_record #>> '{log,offset}')::bigint AS \"log.offset\",\n       source_record_id,\n       original_record #>> '{agent,id}' AS \"agent.id\",\n       original_record #>> '{log,file,fingerprint}' AS \"log.file.fingerprint\"\nFROM lograph_alert_log_trace\nWHERE alert_id = NULLIF(${alert:sqlstring}, '')::bigint\nORDER BY record_seq, ordinal"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "log.file.path"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 212
+                  },
+                  {
+                    "id": "custom.inspect",
+                    "value": true
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "log.offset"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 114
+                  },
+                  {
+                    "id": "custom.inspect",
+                    "value": true
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "source_record_id"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 697
+                  },
+                  {
+                    "id": "custom.inspect",
+                    "value": true
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "agent.id"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 350
+                  },
+                  {
+                    "id": "custom.inspect",
+                    "value": true
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "log.file.fingerprint"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 625
+                  },
+                  {
+                    "id": "custom.inspect",
+                    "value": true
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "alert",
+        "type": "textbox",
+        "label": "Alert ID",
+        "hide": 0,
+        "query": "3",
+        "current": {
+          "text": "3",
+          "value": "3"
+        },
+        "options": []
+      },
+      {
+        "type": "textbox",
+        "name": "ip",
+        "hide": 2,
+        "query": "198.51.100.7",
+        "current": {
+          "text": "198.51.100.7",
+          "value": "198.51.100.7"
+        },
+        "options": []
+      }
+    ]
+  },
+  "description": "Local simulation • Filebeat-style JSON processed by LoGraph. IDs are generated by the adapter.",
+  "links": [
+    {
+      "type": "link",
+      "title": "IP investigation · demo",
+      "url": "/d/ip-investigation-demo/ip-investigation-demo?var-ip=${ip:percentencode}",
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Flagged flows",
+      "url": "/d/lograph-flows/flagged-flows",
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Compare F1, F2 and F3",
+      "url": "/d/flow-alert-demo/flow-alert-demo",
+      "targetBlank": false
+    }
+  ]
+}

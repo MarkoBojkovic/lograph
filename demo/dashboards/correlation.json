@@ -1,0 +1,301 @@
+{
+  "uid": "flow-alert-demo",
+  "title": "Flow correlation · synthetic examples",
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "time": {
+    "from": "2026-08-03T15:20:00Z",
+    "to": "2026-08-03T15:36:00Z"
+  },
+  "refresh": "",
+  "id": null,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Synthetic flows · select F1, F2 or F3",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 6
+      },
+      "description": "These are invented test cases for the local detector, separate from the generated traffic overview.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Flow"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Check for possible alerts",
+                    "url": "/d/flow-alert-demo/flow-alert-demo?from=${__from}&to=${__to}&var-flow=${__value.raw}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Flow time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Test case"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 260
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH examples(flow_id, ts, src, dst, scenario) AS (VALUES\n  ('F1',timestamptz '2026-08-03T15:22:12Z','192.0.2.10','198.51.100.7','Same IP and time window'),\n  ('F2',timestamptz '2026-08-03T15:22:12Z','192.0.2.10','198.51.100.70','Different IP'),\n  ('F3',timestamptz '2026-08-03T15:34:00Z','192.0.2.10','198.51.100.7','Outside the time window')\n),\nshown AS (SELECT * FROM examples WHERE $__timeFilter(ts))\nSELECT flow_id AS \"Flow\", ts AS \"Flow time\", src AS \"Source\", dst AS \"Destination\",\n       scenario AS \"Test case\" FROM shown ORDER BY flow_id"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "LoGraph alerts for ${flow} · select a process or file",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 6
+      },
+      "description": "The log URL must contain the exact destination IP and its original timestamp must be within five minutes of the flow. Several alerts can share a triggering log. This is not proof of a connection.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "lograph-local-pg"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Alert ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Inspect alert and source logs",
+                    "url": "/d/lograph-stream-alerts/lograph-streaming-alerts?orgId=1&var-alert=${__data.fields[\"Alert ID\"]}&from=${__data.fields[\"start_ms\"]}&to=${__data.fields[\"end_ms\"]}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 82
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Flow"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 59
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Subject"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Inspect alert and source logs",
+                    "url": "/d/lograph-stream-alerts/lograph-streaming-alerts?orgId=1&var-alert=${__data.fields[\"Alert ID\"]}&from=${__data.fields[\"start_ms\"]}&to=${__data.fields[\"end_ms\"]}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 172
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Score"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.width",
+                "value": 68
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Log time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lag (s)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 78
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "start_ms"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "end_ms"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "lograph-local-pg"
+          },
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "rawSql": "WITH examples(flow_id, ts, src, dst, scenario) AS (VALUES\n  ('F1',timestamptz '2026-08-03T15:22:12Z','192.0.2.10','198.51.100.7','Same IP and time window'),\n  ('F2',timestamptz '2026-08-03T15:22:12Z','192.0.2.10','198.51.100.70','Different IP'),\n  ('F3',timestamptz '2026-08-03T15:34:00Z','192.0.2.10','198.51.100.7','Outside the time window')\n),\nshown AS (SELECT * FROM examples WHERE $__timeFilter(ts)),\ntriggers AS (\n  SELECT DISTINCT alert_id, original_record->>'@timestamp' AS stamp,\n         original_record->>'message' AS msg\n  FROM lograph_alert_log_trace WHERE timing='Evaluation trigger'\n),\nmatches AS (\n  SELECT f.flow_id, f.dst, f.ts, t.alert_id, t.stamp::timestamptz AS log_time\n  FROM shown f JOIN triggers t\n    ON t.stamp::timestamptz BETWEEN f.ts - interval '5 minutes' AND f.ts + interval '5 minutes'\n   AND substring(t.msg FROM 'https?://([0-9]+[.][0-9]+[.][0-9]+[.][0-9]+)(?:[/:?#[:space:]]|$)')=f.dst\n)\n\nSELECT a.id::text AS \"Alert ID\", m.flow_id AS \"Flow\", CASE a.node_type\n    WHEN 'process' THEN 'Process ' || split_part(a.node_id, ':proc:', 2)\n    WHEN 'file' THEN 'File ' || split_part(a.node_id, ':file:', 2)\n    ELSE a.node_id END AS \"Subject\",\n       round(a.score::numeric,3) AS \"Score\",\n       CASE WHEN EXISTS (\n         SELECT 1 FROM lograph_alert_log_trace t\n         WHERE t.alert_id=a.id AND t.timing='Evaluation trigger' AND t.finding IS NOT NULL\n       ) THEN 'Direct finding' ELSE 'Graph context' END AS \"Link to log\",\n       m.log_time AS \"Log time\", round(extract(epoch FROM (m.ts-m.log_time)))::int AS \"Lag (s)\",\n       floor(extract(epoch from a.created_at)*1000)::bigint - 300000 AS start_ms,\n       floor(extract(epoch from a.created_at)*1000)::bigint + 300000 AS end_ms\nFROM matches m JOIN lograph_numaflow_alerts a ON a.id=m.alert_id\n\nWHERE m.flow_id=${flow:sqlstring}\nORDER BY a.score DESC, a.id"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "text",
+      "title": "How to read the results",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 5
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**F1** matches the IP in the URL of a test log recorded 12 seconds earlier. LoGraph raised three alerts while processing that one log, one per process or file. **F2** changes the IP. **F3** changes the time. Both should show **No data**.\n\nThe search uses the original log time (UTC), within five minutes of the flow. A match gives you a lead. It cannot confirm that the connection succeeded."
+      }
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "textbox",
+        "name": "flow",
+        "hide": 2,
+        "query": "F1",
+        "current": {
+          "text": "F1",
+          "value": "F1"
+        },
+        "options": []
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Back to flagged flows",
+      "url": "/d/lograph-flows/flagged-flows",
+      "targetBlank": false
+    }
+  ],
+  "editable": false
+}
