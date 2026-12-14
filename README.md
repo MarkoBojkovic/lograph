@@ -4,7 +4,7 @@ Trace a security alert back to the original log messages that explain it. LoGrap
 
 **[Download the ZIP](https://github.com/MarkoBojkovic/lograph/archive/refs/heads/master.zip)** · [Open the running demo](http://127.0.0.1:3030/)
 
-**Running on Kubernetes?** Follow the [one-command Numaflow test](numaflow-test/README.md). It uses a temporary Kafka broker, PostgreSQL and Grafana with synthetic events.
+**Running on Kubernetes?** Follow the [one-command Numaflow test](numaflow-test/README.md). The default uses a temporary broker and synthetic events. An [optional existing-topic mode](numaflow-test/README.md#existing-topic-mode) samples new messages from Kafka with a separate consumer group.
 
 ## Run the local Docker demo
 
