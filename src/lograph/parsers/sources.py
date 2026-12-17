@@ -347,7 +347,7 @@ def _apt_history_action_and_packages(fields: dict[str, str], command: str) -> tu
     for action in ("install", "upgrade", "remove", "purge", "autoremove"):
         if re.search(rf"\b{action}\b", lowered):
             return action, []
-    return "history"
+    return "history", []
 
 
 def _parse_apt_package_list(value: str) -> list[str]:

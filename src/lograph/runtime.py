@@ -92,7 +92,16 @@ class GraphRiskRuntimeProcessor:
         transaction_repository: PostgresStateRepository | None = None,
     ) -> RuntimeOutputMessage:
         raw = raw_event_from_mapping(message.source_type, message.payload)
-        event = parse_raw_event(raw)
+        try:
+            event = parse_raw_event(raw)
+        except (ValueError, OverflowError) as exc:
+            # Record the failure without exposing input text or masking storage errors.
+            return RuntimeOutputMessage(
+                status="parse_error",
+                key=message.key,
+                parsed=False,
+                parse_issue=f"parser rejected input ({type(exc).__name__})",
+            )
         if event is None:
             return RuntimeOutputMessage(
                 status="parse_error",
