@@ -19,7 +19,9 @@ def build_processor_from_env() -> GraphRiskRuntimeProcessor:
     state_backend = os.environ.get("LOGRAPH_STATE_BACKEND", "postgres")
     processor = GraphRiskRuntimeProcessor(
         config=load_config(Path(config_path) if config_path else None),
-        options=RuntimeProcessorOptions(state_backend=state_backend),
+        options=RuntimeProcessorOptions(
+            state_backend=state_backend, reuse_stream_connection=_env_enabled("LOGRAPH_TRACE_RECORDS"),
+        ),
     )
     if _env_enabled("LOGRAPH_INIT_DB") and processor.repository is not None:
         processor.repository.ensure_schema()
@@ -132,7 +134,11 @@ def main() -> int:
         raise RuntimeError("Numaflow adapter requires the Numaflow Python SDK; install it in the deployment image") from exc
 
     processor = build_processor_from_env()
-    MapServer(mapper_instance=build_mapper_handler(processor)).start()
+    try:
+        MapServer(mapper_instance=build_mapper_handler(processor)).start()
+    finally:
+        if processor.repository is not None:
+            processor.repository.close()
     return 0
 
 

@@ -13,6 +13,14 @@ spec:
   vertices:
     - name: in
       scale: {min: 1, max: 1}
+      # Numaflow 1.7 throttles read calls. One record per call keeps
+      # the rate in records/second even when replaying a large backlog.
+      limits:
+        readBatchSize: 1
+        rateLimit:
+          min: 1
+          max: 2
+          rampUpDuration: 60s
       source:
         kafka:
           brokers: ["sentai-kafka-kafka-bootstrap.strimzi:9092"]
@@ -21,8 +29,13 @@ spec:
           config: |
             auto.offset.reset: latest
             allow.auto.create.topics: false
+            max.poll.interval.ms: 3600000
+            session.timeout.ms: 30000
+            heartbeat.interval.ms: 3000
     - name: lograph
       scale: {min: 1, max: 1}
+      limits:
+        readBatchSize: 1
       volumes:
         - name: code
           configMap: {name: __CODE_BUNDLE__}

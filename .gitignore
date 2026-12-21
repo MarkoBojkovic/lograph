@@ -13,3 +13,4 @@ downloads/
 .backup/
 *.dump
 *.log
+.postgres-host

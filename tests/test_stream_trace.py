@@ -9,10 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from psycopg import sql
+from psycopg import errors, sql
+from psycopg.pq import TransactionStatus
 
 from lograph.config import DatabaseConfig, RuntimeConfig
-from lograph.numaflow import build_mapper_handler, process_value
+from lograph.numaflow import build_mapper_handler, build_processor_from_env, process_value
 from lograph.runtime import GraphRiskRuntimeProcessor, RuntimeProcessorOptions
 from lograph.storage.postgres import PostgresStateRepository
 from synthetic import write_synthetic_scenarios
@@ -188,6 +189,106 @@ class StreamTraceTest(unittest.TestCase):
         self.assertIsNone(triggers[0]["finding"])
         history = [row for row in rows if row["timing"] == "Earlier same-node match"]
         self.assertEqual({row["source_record_id"] for row in history}, {"audit/5"})
+
+    def test_risk_state_batches_are_atomic_and_update_all_fields(self):
+        states = {
+            f"node:{i}": {
+                "risk": i / 1000,
+                "stage_scores": {"execution": i / 2000},
+                "observed_stages": ["execution"],
+                "explanations": [f"event '{i}'"],
+            }
+            for i in range(501)
+        }
+        parents = {"node:500": "node:0"}
+        with self.repo.connect() as conn:
+            conn.execute("""
+                INSERT INTO graph_nodes (node_id, node_type, name)
+                SELECT 'node:' || i, 'user', 'name' FROM generate_series(0, 499) i
+            """)
+        # A bad reference in the last batch must roll back the first batch too.
+        with self.assertRaises(errors.ForeignKeyViolation):
+            self.repo.persist_risk_states(states, parents)
+        with self.repo.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM graph_risk_states").fetchone()["n"], 0)
+            conn.execute("INSERT INTO graph_nodes (node_id, node_type, name) VALUES ('node:500', 'user', 'name')")
+        self.repo.persist_risk_states(states, parents)
+        loaded, links = self.repo.load_risk_states(set(states))
+        self.assertEqual(links, parents)
+        self.assertEqual(len(loaded), len(states))
+        for key, expected in states.items():
+            self.assertEqual(loaded[key].to_dict(), {"node_id": key, **expected})
+        states["node:500"] = {}
+        self.repo.persist_risk_states(states)
+        loaded, links = self.repo.load_risk_states({"node:500"})
+        self.assertEqual(links, {})
+        self.assertEqual(loaded["node:500"].to_dict(), {
+            "node_id": "node:500", "risk": 0.0, "stage_scores": {},
+            "observed_stages": [], "explanations": [],
+        })
+
+    def test_reuse_serializes_retries_and_recovers_after_rollback(self):
+        with patch.dict(os.environ, {
+            "POSTGRES_HOST": self.database.host, "POSTGRES_PORT": str(self.database.port),
+            "POSTGRES_USER": self.database.user, "POSTGRES_DB": self.database.database,
+            "LOGRAPH_STATE_BACKEND": "postgres", "LOGRAPH_INIT_DB": "false",
+        }):
+            worker = build_processor_from_env()
+        repo = worker.repository
+        self.addCleanup(repo.close)
+
+        def send(i):
+            return process_value(worker, json.dumps({
+                "source_record_id": f"private-{i}", "source_type": "audit",
+                "payload": self.fixture["audit"][i],
+            }).encode())
+
+        with self.assertLogs("lograph.storage.postgres", "INFO") as logs:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first, retry = pool.map(send, [5, 5])
+        self.assertEqual(first, retry)
+        self.assertEqual(len(logs.output), 1)
+        for phase in ("parse", "graph_read", "graph_write", "detect", "risk_read", "risk_write", "trace_commit"):
+            self.assertIn(phase + "_ms=", logs.output[0])
+        self.assertNotIn("private-", logs.output[0])
+        self.assertNotIn("demo-web", logs.output[0])
+        conn = repo._stream_conn
+        self.assertEqual(conn.info.transaction_status, TransactionStatus.IDLE)
+        send(6)
+        self.assertIs(repo._stream_conn, conn)
+        with patch.object(PostgresStateRepository, "persist_risk_states", side_effect=RuntimeError("injected")):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                send(0)
+        self.assertTrue(conn.closed)
+        with repo.connect() as check:
+            self.assertEqual(check.execute("SELECT count(*) AS n FROM lograph_stream_records").fetchone()["n"], 2)
+        send(0)
+        repo._stream_conn.close()
+        self.assertEqual(first, send(5))
+        self.assertEqual(repo._stream_conn.info.transaction_status, TransactionStatus.IDLE)
+
+    def test_neighborhood_includes_cross_links_but_not_second_hop(self):
+        with self.repo.connect() as conn:
+            conn.execute("""
+                INSERT INTO graph_nodes(node_id, node_type, name)
+                SELECT k, 'user', k FROM unnest(ARRAY['a','b','c','d']) AS k
+            """)
+            conn.execute("""
+                INSERT INTO graph_edges(left_id, right_id, event_count)
+                VALUES ('a','b',1), ('a','c',2), ('b','c',7), ('c','d',3)
+            """)
+            conn.execute("""
+                INSERT INTO graph_edge_event_counts VALUES
+                ('b','c','open','auth',2), ('b','c','close','auth',5)
+            """)
+        graph = self.repo.load_neighborhood_graph({"a"})
+        self.assertEqual(set(graph.nodes), {"a", "b", "c"})
+        self.assertEqual(graph.neighbors("b"), {"a", "c"})
+        self.assertEqual(graph.interaction_count, 10)
+        edge = next(e for k, e in graph.edges.items() if k.left_id == "b")
+        self.assertEqual(edge.event_types, {"open": 2, "close": 5})
+        self.assertEqual(edge.source_types, {"auth": 7})
+        self.assertEqual(edge.event_source_counts, {("open", "auth"): 2, ("close", "auth"): 5})
 
     @staticmethod
     def drop_schema(repo, schema):

@@ -22,7 +22,7 @@ If the ZIP extractor dropped the executable bit, use `bash deploy.sh`. Once the 
 
 ### Check once before launch
 
-The defaults come from the previous deployment manifest and need confirmation on the faculty cluster. Change service settings in [numaflow-pipeline.yaml](numaflow-pipeline.yaml) if necessary. Keep credentials in Kubernetes Secrets.
+The defaults come from the previous deployment manifest and need confirmation on the faculty cluster. To override just the database host, put a single hostname or IPv4 address in the Git-ignored file `.postgres-host` alongside `deploy.sh`. The deploy command reads this file as plain text. Keep any other service settings in [numaflow-pipeline.yaml](numaflow-pipeline.yaml). Keep credentials in Kubernetes Secrets.
 
 - **Cluster.** Bash, kubectl, tar, gzip and sha256sum or shasum. Use the current context, namespace `numaflow-dev` and healthy Numaflow buffer service `default`. Override with `KUBE_CONTEXT`, `NAMESPACE` and `ISB_SERVICE` as needed and keep them set for subsequent commands. Allow getting, creating and patching Pipelines, getting and creating ConfigMaps, and reading and watching the Pipeline, buffer service and pods.
 - **Network.** Workers need access to Kafka and PostgreSQL. The cluster must pull `python:3.13-slim` and the mapper init container must download hash-checked wheels from PyPI on each new pod. No local Python installation or Docker build is required.
@@ -31,6 +31,23 @@ The defaults come from the previous deployment manifest and need confirmation on
 - **Storage and privacy.** Original records can contain sensitive information. Restrict access to PostgreSQL, Grafana, pods and buffers. Arrange retention and capacity before running continuously. LoGraph has no automatic purge. Stopping preserves the stored data.
 
 The script manages only `lograph-trace` and its versioned code ConfigMaps. Check for any older deployments before starting. They are left untouched.
+
+## Throughput and recovery
+
+The source and mapper each read one message per batch. The single source starts at one read per second and ramps up to two over 60 seconds. Adjust `spec.vertices[name=in].limits.rateLimit` after measuring incoming traffic and sustained mapper throughput. The cap must exceed the average arrival rate to catch up. If the mapper cannot keep up, check Kafka retention before letting a backlog grow. Keep the same topic and consumer group during upgrades.
+
+The Kafka client sends heartbeats every 3 seconds with a 30-second session timeout. A one-hour poll interval allows longer downstream stalls but also delays detection of a stuck consumer. A full buffer can still stop progress. Numaflow 1.7.0 can loop on failed commits after losing group membership. Ask the cluster operator about [the Kafka acknowledgement fix in 1.7.2](https://github.com/numaproj/numaflow/commit/9f875b2bd69af1331c9a1a1d15aea4c242775b2d). Changing this pipeline leaves the cluster version unchanged.
+
+The traced mapper serializes deliveries on a reusable connection, closes it on failure and commits one transaction per event. Each risk-state statement writes up to 500 rows from that event. The full neighborhood is reloaded in each transaction. No risk state is cached between deliveries.
+
+Check both the committed Kafka offsets and new PostgreSQL records. Inspect the source and mapper separately.
+
+```bash
+kubectl -n "${NAMESPACE:-numaflow-dev}" logs -l numaflow.numaproj.io/pipeline-name=lograph-trace,numaflow.numaproj.io/vertex-name=in -c numa --since=10m --tail=1000 | grep -Ei 'UnknownMemberId|MAXPOLL|stream is full|commit error' | tail
+kubectl -n "${NAMESPACE:-numaflow-dev}" logs -l numaflow.numaproj.io/pipeline-name=lograph-trace,numaflow.numaproj.io/vertex-name=lograph -c udf --since=10m --tail=1000 | grep stream_timing | tail
+```
+
+The mapper logs one newly committed sample per minute at INFO. Each sample gives milliseconds for acquiring and tracing the input, parsing, graph writes and reads, risk-state reads, detection, risk-state writes and final tracing with commit. The total excludes Kafka queue time. The timing line contains counts and durations only. Replayed records that return a stored response produce no sample.
 
 ## Check the incoming logs
 

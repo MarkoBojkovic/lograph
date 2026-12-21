@@ -50,6 +50,16 @@ if [[ "$action" == start && "$installed" == true ]]; then
   "${k[@]}" patch "$resource" --type=merge -p '{"spec":{"lifecycle":{"desiredPhase":"Running"}}}'
 else
   if [[ ! "$buffer" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then echo "Invalid buffer name" >&2; exit 2; fi
+  # Read only a literal value. Never source a local file as shell code.
+  host_filter=''
+  if [[ -f .postgres-host ]]; then
+    host=$(<.postgres-host)
+    if [[ ! "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
+      echo "Expected one hostname or IPv4 address in .postgres-host" >&2
+      exit 1
+    fi
+    host_filter="s/POSTGRES_HOST, value: [^}]*/POSTGRES_HOST, value: \"$host\"/"
+  fi
   temp=$(mktemp -d)
   trap 'rm -f "$temp/source.tgz" "$temp/pipeline.yaml"; rmdir "$temp"' EXIT
   files=(src/lograph/*.py src/lograph/parsers/*.py src/lograph/storage/*.py
@@ -65,7 +75,11 @@ else
       "${k[@]}" create -f -
   fi
   sed -e "s/__CODE_BUNDLE__/$bundle/g" -e "s/__ISB_SERVICE__/$buffer/g" \
-    numaflow-pipeline.yaml > "$temp/pipeline.yaml"
+    -e "$host_filter" numaflow-pipeline.yaml > "$temp/pipeline.yaml"
+  if [[ -n "$host_filter" ]] && ! grep -Fq "POSTGRES_HOST, value: \"$host\"" "$temp/pipeline.yaml"; then
+    echo "Could not set POSTGRES_HOST in the rendered pipeline" >&2
+    exit 1
+  fi
   if [[ "$installed" == true ]]; then
     "${k[@]}" apply -f "$temp/pipeline.yaml"
   else

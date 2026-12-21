@@ -62,6 +62,7 @@ class RuntimeOutputMessage:
 @dataclass(frozen=True, slots=True)
 class RuntimeProcessorOptions:
     state_backend: str = "memory"
+    reuse_stream_connection: bool = False
 
 
 @dataclass(slots=True)
@@ -79,7 +80,9 @@ class GraphRiskRuntimeProcessor:
         rules = EvidenceRuleSet.from_path(Path(self.config.evidence_rules_path)) if self.config.evidence_rules_path else None
         self.detector = GraphRiskDetector(risk_config, evidence_rules=rules)
         if self.options.state_backend == "postgres":
-            self.repository = PostgresStateRepository(self.config.database)
+            self.repository = PostgresStateRepository(
+                self.config.database, reuse_stream_connection=self.options.reuse_stream_connection,
+            )
 
     def process_json_bytes(self, data: bytes) -> list[RuntimeOutputMessage]:
         return [self.process_message(RuntimeInputMessage.from_json_bytes(data))]
@@ -91,6 +94,7 @@ class GraphRiskRuntimeProcessor:
         self, message: RuntimeInputMessage, *, source_record_id: str | None = None,
         transaction_repository: PostgresStateRepository | None = None,
     ) -> RuntimeOutputMessage:
+        timing = transaction_repository.timing if transaction_repository is not None else None
         raw = raw_event_from_mapping(message.source_type, message.payload)
         try:
             event = parse_raw_event(raw)
@@ -110,6 +114,8 @@ class GraphRiskRuntimeProcessor:
                 parse_issue="unrecognized log format",
             )
 
+        if timing:
+            timing.mark("parse")
         if source_record_id is not None:
             event = replace(event, source_record_id=source_record_id)
         repository = transaction_repository or self.repository
@@ -119,18 +125,28 @@ class GraphRiskRuntimeProcessor:
             graph = self.graph
         else:
             repository.persist_graph(build_provenance_graph((event,)))
+            if timing:
+                timing.mark("graph_write")
             graph = repository.load_neighborhood_graph({event.subject.node_id, event.object.node_id})
+            if timing:
+                timing.mark("graph_read")
             states, parents = repository.load_risk_states(set(graph.nodes))
             if transaction_repository is not None:
                 # A failed transaction must leave no cached state for the next delivery.
                 detector = GraphRiskDetector(detector.config, evidence_rules=detector.evidence_engine.rules)
             detector.import_states(states, parents)
+            if timing:
+                timing.mark("risk_read")
         result = detector.process_events((event,), graph)
+        if timing:
+            timing.mark("detect")
         if repository is not None:
             repository.persist_risk_states(
                 detector.export_states(result.updated_node_ids),
                 detector.export_parents(result.updated_node_ids),
             )
+            if timing:
+                timing.mark("risk_write")
         return RuntimeOutputMessage(
             status="processed",
             key=message.key,

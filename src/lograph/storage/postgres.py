@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from itertools import batched
 from pathlib import Path
+from threading import Lock
+from time import perf_counter
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg import sql
+from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
 from lograph.config import DatabaseConfig
@@ -15,6 +20,22 @@ from lograph.events import EntityRef, NodeType
 from lograph.graph import EdgeKey, GraphEdge, GraphNode, ProvenanceGraph
 from lograph.graph_risk import RiskNodeState
 from lograph.graph_risk_types import AptStage
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+class _StreamTiming:
+    """Measure one traced delivery without logging identifiers or input."""
+
+    def __init__(self) -> None:
+        self.start = self.last = perf_counter()
+        self.phases: dict[str, float] = {}
+
+    def mark(self, phase: str) -> None:
+        now = perf_counter()
+        self.phases[phase] = (now - self.last) * 1000
+        self.last = now
 
 
 def graph_schema_path() -> Path:
@@ -101,11 +122,51 @@ def ensure_graph_schema(database: DatabaseConfig) -> None:
         conn.commit()
 
 
+def _pipeline(conn: psycopg.Connection):
+    return conn.pipeline() if psycopg.Pipeline.is_supported() else nullcontext()
+
+
 class PostgresStateRepository:
-    
-    def __init__(self, database: DatabaseConfig, transaction: psycopg.Connection | None = None) -> None:
+    def __init__(
+        self, database: DatabaseConfig, transaction: psycopg.Connection | None = None,
+        *, reuse_stream_connection: bool = False,
+    ) -> None:
         self.database = database
         self.transaction = transaction
+        self.timing: _StreamTiming | None = None
+        self._reuse = reuse_stream_connection
+        self._stream_conn: psycopg.Connection | None = None
+        self._stream_lock = Lock()
+        self._last_sample = 0.0
+
+    def close(self) -> None:
+        with self._stream_lock:
+            if self._stream_conn is not None:
+                self._stream_conn.close()
+                self._stream_conn = None
+
+    @contextmanager
+    def _stream_transaction(self):
+        if not self._reuse:
+            with self.connect() as conn:
+                yield conn
+            return
+
+        # Only one traced event can own the session from BEGIN through COMMIT.
+        # The table lock still protects against a second worker during a rollout.
+        with self._stream_lock:
+            if self._stream_conn is None or self._stream_conn.closed:
+                self._stream_conn = self.connect()
+            conn = self._stream_conn
+            try:
+                with conn.transaction():
+                    yield conn
+            except BaseException:
+                # Never re-run a possibly committed event here. A delivery retry
+                # will check source_record_id on a fresh connection.
+                conn.close()
+                self._stream_conn = None
+                raise
 
     def _session(self):
         # The outer worker transaction owns commit/rollback when supplied.
@@ -164,8 +225,9 @@ class PostgresStateRepository:
                 WHERE node_id = ANY(%s)
                 """,
                 (list(node_ids),),
+                prepare=False,  # The neighborhood can vary from two nodes to thousands.
             )
-            for row in cur.fetchall():
+            for row in cur:
                 node_id = str(row["node_id"])
                 states[node_id] = RiskNodeState(
                     node_id=node_id,
@@ -188,14 +250,26 @@ class PostgresStateRepository:
             return
 
         parents = parents or {}
-        with self._session() as conn, conn.cursor() as cur:
-            for node_id, state in states.items():
+        with self._session() as conn, conn.cursor() as cur, _pipeline(conn):
+            row = sql.SQL("(%s, %s, %s, %s, %s, %s, now())")
+            # Batch rows for one event only. All batches share its transaction.
+            for batch in batched(states.items(), 500):
+                params = []
+                for node_id, state in batch:
+                    params.extend((
+                        node_id,
+                        float(state.get("risk", 0.0)),
+                        Jsonb(dict(state.get("stage_scores", {}))),
+                        Jsonb(list(state.get("observed_stages", []))),
+                        Jsonb(list(state.get("explanations", []))),
+                        parents.get(node_id),
+                    ))
                 cur.execute(
-                    """
+                    sql.SQL("""
                     INSERT INTO graph_risk_states (
                         node_id, risk, stage_scores, observed_stages, explanations, parent_node_id, updated_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, now())
+                    VALUES {}
                     ON CONFLICT (node_id) DO UPDATE SET
                         risk = EXCLUDED.risk,
                         stage_scores = EXCLUDED.stage_scores,
@@ -203,15 +277,8 @@ class PostgresStateRepository:
                         explanations = EXCLUDED.explanations,
                         parent_node_id = EXCLUDED.parent_node_id,
                         updated_at = now()
-                    """,
-                    (
-                        node_id,
-                        float(state.get("risk", 0.0)),
-                        Jsonb(dict(state.get("stage_scores", {}))),
-                        Jsonb(list(state.get("observed_stages", []))),
-                        Jsonb(list(state.get("explanations", []))),
-                        parents.get(node_id),
-                    ),
+                    """).format(sql.SQL(", ").join([row] * len(batch))),
+                    params,
                 )
 
     @staticmethod
@@ -223,7 +290,7 @@ class PostgresStateRepository:
         """, (outcome,))
 
     def count_rejection(self, reason: str) -> None:
-        with self.connect() as conn, conn.cursor() as cur:
+        with self._stream_transaction() as conn, conn.cursor() as cur:
             self._count_delivery(cur, reason)
 
     def process_stream_record(
@@ -235,7 +302,8 @@ class PostgresStateRepository:
         persist_alerts: bool,
     ) -> dict:
         """Evaluate one delivery atomically, or return its previously committed response."""
-        with self.connect() as conn, conn.cursor() as cur:
+        timing = _StreamTiming()
+        with self._stream_transaction() as conn, conn.cursor() as cur:
             # Allocate sequence numbers in processing order even across concurrent deliveries.
             cur.execute("LOCK TABLE lograph_stream_records IN SHARE ROW EXCLUSIVE MODE")
             cur.execute(
@@ -255,6 +323,8 @@ class PostgresStateRepository:
             )
             seq = cur.fetchone()["seq"]
             transaction = PostgresStateRepository(self.database, transaction=conn)
+            transaction.timing = timing
+            timing.mark("acquire_trace")
             output = evaluate(transaction)
             for ordinal, finding in enumerate(output["evidence"], 1):
                 if record_id in finding.get("source_record_ids", ()):
@@ -267,7 +337,17 @@ class PostgresStateRepository:
                 transaction.persist_numaflow_alerts(output, trigger_seq=seq)
             cur.execute("UPDATE lograph_stream_records SET response = %s WHERE seq = %s", (Jsonb(output), seq))
             self._count_delivery(cur, output["status"])
-            return output
+        timing.mark("trace_commit")
+        # Sample one committed event per minute at INFO, all events at DEBUG.
+        level = logging.DEBUG
+        if not self._last_sample or timing.last - self._last_sample >= 60:
+            self._last_sample = timing.last
+            level = logging.INFO
+        if LOGGER.isEnabledFor(level):
+            LOGGER.log(level, "stream_timing total_ms=%.2f updated_nodes=%d %s",
+                       (timing.last - timing.start) * 1000, output.get("updated_nodes", 0),
+                       " ".join(f"{k}_ms={v:.2f}" for k, v in timing.phases.items()))
+        return output
 
     def persist_numaflow_alerts(self, output: dict, trigger_seq: int | None = None) -> int:
         
@@ -314,96 +394,69 @@ class PostgresStateRepository:
         return inserted
 
     def persist_graph(self, graph: ProvenanceGraph) -> None:
-        
-        with self._session() as conn:
-            with conn.cursor() as cur:
-                self._upsert_nodes(cur, graph)
-                self._upsert_edges(cur, graph)
+        with self._session() as conn, conn.cursor() as cur, _pipeline(conn):
+            self._upsert_nodes(cur, graph)
+            self._upsert_edges(cur, graph)
 
     def load_neighborhood_graph(self, seed_node_ids: set[str]) -> ProvenanceGraph:
-        
         if not seed_node_ids:
             return ProvenanceGraph()
 
         selected = set(seed_node_ids)
-        with self._session() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor(row_factory=tuple_row) as cur:
             cur.execute(
                 """
-                SELECT left_id, right_id
-                FROM graph_edges
-                WHERE left_id = ANY(%s) OR right_id = ANY(%s)
+                SELECT left_id, right_id FROM graph_edges
+                WHERE left_id = ANY(%(seeds)s) OR right_id = ANY(%(seeds)s)
                 """,
-                (list(selected), list(selected)),
+                {"seeds": list(selected)},
             )
-            for row in cur.fetchall():
-                selected.add(str(row["left_id"]))
-                selected.add(str(row["right_id"]))
+            for left, right in cur:
+                selected.update((left, right))
 
-            graph = ProvenanceGraph()
-            cur.execute(
-                """
-                SELECT node_id, node_type, name, first_seen_ns, last_seen_ns, event_count
-                FROM graph_nodes
-                WHERE node_id = ANY(%s)
-                """,
-                (list(selected),),
-            )
-            for row in cur.fetchall():
-                node_id = str(row["node_id"])
-                graph.nodes[node_id] = GraphNode(
-                    entity=EntityRef(
-                        node_id=node_id,
-                        node_type=_node_type_from_db(str(row["node_type"])),
-                        name=str(row["name"]),
-                    ),
-                    first_seen_ns=int(row["first_seen_ns"]),
-                    last_seen_ns=int(row["last_seen_ns"]),
-                    event_count=int(row["event_count"]),
-                )
-                graph.adjacency[node_id] = set()
+            # Preserve the whole induced subgraph, including links between
+            # neighbors. Send the ID array once per query, with one network sync.
+            ids = {"ids": list(selected)}
+            with (conn.cursor(row_factory=tuple_row) as edges,
+                  conn.cursor(row_factory=tuple_row) as counts):
+                with _pipeline(conn):
+                    cur.execute("""
+                        SELECT node_id, node_type, name, first_seen_ns, last_seen_ns, event_count
+                        FROM graph_nodes WHERE node_id = ANY(%(ids)s)
+                    """, ids, prepare=False)
+                    edges.execute("""
+                        SELECT left_id, right_id, first_seen_ns, last_seen_ns, event_count
+                        FROM graph_edges
+                        WHERE left_id = ANY(%(ids)s) AND right_id = ANY(%(ids)s)
+                    """, ids, prepare=False)
+                    counts.execute("""
+                        SELECT left_id, right_id, event_type, source_type, event_count
+                        FROM graph_edge_event_counts
+                        WHERE left_id = ANY(%(ids)s) AND right_id = ANY(%(ids)s)
+                    """, ids, prepare=False)
 
-            if not graph.nodes:
+                graph = ProvenanceGraph()
+                for node_id, kind, name, first, last, count in cur:
+                    graph.nodes[node_id] = GraphNode(
+                        entity=EntityRef(node_id=node_id, node_type=_node_type_from_db(kind), name=name),
+                        first_seen_ns=first, last_seen_ns=last, event_count=count,
+                    )
+                    graph.adjacency[node_id] = set()
+                for left, right, first, last, count in edges:
+                    key = EdgeKey(left, right)
+                    graph.edges[key] = GraphEdge(
+                        key=key, first_seen_ns=first, last_seen_ns=last, event_count=count,
+                    )
+                    graph.adjacency[left].add(right)
+                    graph.adjacency[right].add(left)
+                    graph.interaction_count += count
+                for left, right, event_type, source_type, count in counts:
+                    edge = graph.edges.get(EdgeKey(left, right))
+                    if edge is not None:
+                        edge.event_types[event_type] += count
+                        edge.source_types[source_type] += count
+                        edge.event_source_counts[(event_type, source_type)] += count
                 return graph
-
-            cur.execute(
-                """
-                SELECT left_id, right_id, first_seen_ns, last_seen_ns, event_count
-                FROM graph_edges
-                WHERE left_id = ANY(%s) AND right_id = ANY(%s)
-                """,
-                (list(graph.nodes), list(graph.nodes)),
-            )
-            edge_rows = cur.fetchall()
-            for row in edge_rows:
-                key = EdgeKey(str(row["left_id"]), str(row["right_id"]))
-                graph.edges[key] = GraphEdge(
-                    key=key,
-                    first_seen_ns=int(row["first_seen_ns"]),
-                    last_seen_ns=int(row["last_seen_ns"]),
-                    event_count=int(row["event_count"]),
-                )
-                graph.adjacency[key.left_id].add(key.right_id)
-                graph.adjacency[key.right_id].add(key.left_id)
-                graph.interaction_count += int(row["event_count"])
-
-            cur.execute(
-                """
-                SELECT left_id, right_id, event_type, source_type, event_count
-                FROM graph_edge_event_counts
-                WHERE left_id = ANY(%s) AND right_id = ANY(%s)
-                """,
-                (list(graph.nodes), list(graph.nodes)),
-            )
-            for row in cur.fetchall():
-                key = EdgeKey(str(row["left_id"]), str(row["right_id"]))
-                edge = graph.edges.get(key)
-                if edge is None:
-                    continue
-                count = int(row["event_count"])
-                edge.event_types[str(row["event_type"])] += count
-                edge.source_types[str(row["source_type"])] += count
-                edge.event_source_counts[(str(row["event_type"]), str(row["source_type"]))] += count
-            return graph
 
     def _upsert_nodes(self, cur, graph: ProvenanceGraph) -> None:
         for node_id, node in graph.nodes.items():
