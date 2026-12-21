@@ -21,6 +21,10 @@ spec:
           min: 1
           max: 2
           rampUpDuration: 60s
+          # Numaflow 1.7.0 mergeLimits reads a missing pipeline rateLimit
+          # if the vertex omits its store. Keep throttling local to this source.
+          store:
+            inMemoryStore: {}
       source:
         kafka:
           brokers: ["sentai-kafka-kafka-bootstrap.strimzi:9092"]
