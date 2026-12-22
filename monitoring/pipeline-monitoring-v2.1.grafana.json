@@ -1,0 +1,2942 @@
+{
+  "id": null,
+  "uid": "elfak-pipeline-monitoring-v2-1",
+  "title": "Pipeline Monitoring · V2.1",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "Europe/Belgrade",
+  "time": {
+    "from": "now-12h",
+    "to": "now"
+  },
+  "refresh": "5m",
+  "description": "LoGraph · lograph-trace. Infrastructure samples every minute. Graph snapshots every 15 minutes. Monitoring history covers up to 30 days. Live readings are evaluated at refresh time.",
+  "tags": [
+    "Faculty network",
+    "LoGraph",
+    "Operations"
+  ],
+  "templating": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Security Alerts",
+      "url": "/d/elfak-security-alerts-v4/?from=${__from}&to=${__to}"
+    },
+    {
+      "type": "link",
+      "title": "Monitoring V1",
+      "url": "/d/elfak-pipeline-monitoring/?from=${__from}&to=${__to}"
+    }
+  ],
+  "panels": [
+    {
+      "id": 18,
+      "title": "Processing · live",
+      "description": "Activity inferred from stored records. A quiet source can also cause a gap. Check consumer and queue metrics for the cause.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN max(received_at) IS NULL THEN 0 WHEN max(received_at) < now()-interval '5 minutes' THEN 1 WHEN max(received_at) < now()-interval '1 minute' THEN 2 ELSE 3 END FROM lograph_trace.lograph_stream_records",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B6C8DF"
+          },
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "No records",
+                  "color": "#B6C8DF",
+                  "index": 0
+                },
+                "1": {
+                  "text": "No writes",
+                  "color": "#FF647A",
+                  "index": 1
+                },
+                "2": {
+                  "text": "Delayed",
+                  "color": "#FFB34E",
+                  "index": 2
+                },
+                "3": {
+                  "text": "Active",
+                  "color": "#50D3AE",
+                  "index": 3
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 19,
+      "title": "Kafka consumer · live",
+      "description": "Member assignment for lograph-trace-v1 on ml-input-logs. Assigned partitions alone do not guarantee progress.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN NOT (sampled_at >= now()-interval '3 minutes') THEN 0 WHEN kafka_members IS NULL THEN 1 WHEN kafka_members=0 THEN 2 WHEN kafka_assigned<kafka_partitions THEN 3 ELSE 4 END FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B6C8DF"
+          },
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Stale",
+                  "color": "#FFB34E",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Unknown",
+                  "color": "#B6C8DF",
+                  "index": 1
+                },
+                "2": {
+                  "text": "Inactive",
+                  "color": "#FF647A",
+                  "index": 2
+                },
+                "3": {
+                  "text": "Partial",
+                  "color": "#FFB34E",
+                  "index": 3
+                },
+                "4": {
+                  "text": "Active",
+                  "color": "#50D3AE",
+                  "index": 4
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 20,
+      "title": "Kafka lag · live",
+      "description": "Sum of end offset minus committed offset across all partitions. Unavailable when any offset is missing.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN kafka_lag END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#61BFFF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 21,
+      "title": "JetStream pending · live",
+      "description": "Numaflow pending for mapper partition 0. Orange at 18,000 and red at the current 24,000 buffer threshold.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN CASE WHEN pending_at>now()-interval '3 minutes' THEN pending END END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#50D3AE"
+              },
+              {
+                "value": 18000,
+                "color": "#FFB34E"
+              },
+              {
+                "value": 24000,
+                "color": "#FF647A"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 1,
+      "title": "Since last write · live",
+      "description": "Elapsed time since the latest stored record. Amber after 1 minute, red after 5 minutes. Quiet traffic can also cause a gap.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT extract(epoch FROM now()-max(received_at))::float8 AS seconds FROM lograph_trace.lograph_stream_records",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "decimals": 1,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#50D3AE"
+              },
+              {
+                "value": 60,
+                "color": "#FFB34E"
+              },
+              {
+                "value": 300,
+                "color": "#FF647A"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "Latest event age · live",
+      "description": "Current time minus the original timestamp of the last stored event. Includes any time since writes stopped. Unknown or malformed timestamps give no value.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 3,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH last_row AS (\n SELECT received_at, input_message #>> '{payload,@timestamp}' AS ts FROM lograph_trace.lograph_stream_records ORDER BY seq DESC LIMIT 1\n) SELECT extract(epoch FROM now()-(CASE WHEN ts ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,9})?(Z|[+-](0[0-9]|1[0-4]):?[0-5][0-9])$'\n THEN CASE WHEN substring(ts,9,2)::int <= extract(day FROM (left(ts,7)||'-01')::date + interval '1 month - 1 day')\n THEN ts::timestamptz END END))::float8 AS seconds FROM last_row",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "dtdurations",
+          "decimals": 2,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#61BFFF"
+              },
+              {
+                "value": 300,
+                "color": "#FFB34E"
+              },
+              {
+                "value": 3600,
+                "color": "#FF647A"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Writes per second · last 5 min",
+      "description": "Newly stored rows over 300 seconds. Replays with a known ID do not add new rows.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 3,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*)/300.0 AS rate FROM lograph_trace.lograph_stream_records WHERE received_at >= now()-interval '5 minutes' AND received_at <= now()",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "suffix:logs/s",
+          "decimals": 3,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#FF647A"
+              },
+              {
+                "value": 0.0001,
+                "color": "#61BFFF"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Parse errors · last 5 min",
+      "description": "Stored records with parse_error. Messages rejected before storage are outside this count.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 3,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM lograph_trace.lograph_stream_records WHERE received_at >= now()-interval '5 minutes' AND received_at <= now() AND response->>'status'='parse_error'",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#50D3AE"
+              },
+              {
+                "value": 1,
+                "color": "#FF647A"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 22,
+      "title": "Kafka · messages behind",
+      "description": "One sample per minute. Longer ranges use the last sample in each interval. Blank sections indicate missing measurements.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH span AS (\n SELECT date_trunc('minute',to_timestamp(${__from}::bigint/1000.0)) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n greatest(1,ceil((${__to}::bigint-${__from}::bigint)/43200000.0))::int AS stride\n), bins AS (\n SELECT start_at,least(hi,start_at+stride*interval '1 minute') AS stop_at FROM span\n CROSS JOIN LATERAL generate_series(lo,hi,stride*interval '1 minute') start_at WHERE start_at<hi\n)\nSELECT greatest(start_at,to_timestamp(${__from}::bigint/1000.0)) AS \"time\", kafka_lag AS \"Consumer lag\"\nFROM bins LEFT JOIN LATERAL\n (SELECT * FROM lograph_monitor.samples WHERE bucket>=start_at AND bucket<stop_at AND $__timeFilter(sampled_at) ORDER BY bucket DESC LIMIT 1) s ON true\nORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Consumer lag"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 23,
+      "title": "JetStream · waiting for the mapper",
+      "description": "One sample per minute. Longer ranges use the last sample in each interval. Blank sections indicate missing measurements.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH span AS (\n SELECT date_trunc('minute',to_timestamp(${__from}::bigint/1000.0)) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n greatest(1,ceil((${__to}::bigint-${__from}::bigint)/43200000.0))::int AS stride\n), bins AS (\n SELECT start_at,least(hi,start_at+stride*interval '1 minute') AS stop_at FROM span\n CROSS JOIN LATERAL generate_series(lo,hi,stride*interval '1 minute') start_at WHERE start_at<hi\n)\nSELECT greatest(start_at,to_timestamp(${__from}::bigint/1000.0)) AS \"time\", pending AS \"Pending\"\nFROM bins LEFT JOIN LATERAL\n (SELECT * FROM lograph_monitor.samples WHERE bucket>=start_at AND bucket<stop_at AND $__timeFilter(sampled_at) ORDER BY bucket DESC LIMIT 1) s ON true\nORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pending"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FFB34E"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "title": "Write throughput · logs per second",
+      "description": "Stored rows divided by the exact duration of each interval. A zero means that no rows were stored. All charts follow the selected processing range.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 13,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH limits AS (\n SELECT to_timestamp(${__from}::bigint/1000.0) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n (greatest(1,ceil((${__to}::bigint-${__from}::bigint)/21600000.0)) * interval '1 minute') AS step\n), bins AS (\n SELECT t AS start_at, least(t+step,hi) AS stop_at FROM limits CROSS JOIN LATERAL generate_series(lo,hi,step) t WHERE t < hi\n)\nSELECT start_at AS \"time\", count(r.seq)/extract(epoch FROM stop_at-start_at) AS \"Stored logs\"\nFROM bins b LEFT JOIN lograph_trace.lograph_stream_records r ON r.received_at >= b.start_at AND r.received_at < b.stop_at \nGROUP BY b.start_at,b.stop_at ORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:logs/s",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Stored logs"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "title": "Event delay at write · hours",
+      "description": "Time between original event and storage, sampled at the last record in each interval. Gaps indicate no writes or unavailable timestamps. Negative values suggest clock skew.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 13,
+        "y": 14,
+        "w": 11,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH limits AS (\n SELECT to_timestamp(${__from}::bigint/1000.0) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n (greatest(1,ceil((${__to}::bigint-${__from}::bigint)/21600000.0)) * interval '1 minute') AS step\n), bins AS (\n SELECT t AS start_at, least(t+step,hi) AS stop_at FROM limits CROSS JOIN LATERAL generate_series(lo,hi,step) t WHERE t < hi\n)\nSELECT b.start_at AS \"time\", extract(epoch FROM (s.received_at - (CASE WHEN s.ts ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,9})?(Z|[+-](0[0-9]|1[0-4]):?[0-5][0-9])$'\n THEN CASE WHEN substring(s.ts,9,2)::int <= extract(day FROM (left(s.ts,7)||'-01')::date + interval '1 month - 1 day')\n THEN s.ts::timestamptz END END)))/3600.0 AS \"Delay at write\"\nFROM bins b LEFT JOIN LATERAL (\n SELECT r.received_at, r.input_message #>> '{payload,@timestamp}' AS ts FROM lograph_trace.lograph_stream_records r\n WHERE r.received_at >= b.start_at AND r.received_at < b.stop_at\n ORDER BY r.received_at DESC LIMIT 1\n) s ON true ORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:h",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Delay at write"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FFB34E"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "title": "Logs stored · in range",
+      "description": "Counts by processing time, using the same time range as Security Alerts.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM lograph_trace.lograph_stream_records r WHERE $__timeFilter(r.received_at)",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#61BFFF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "title": "Direct findings · in range",
+      "description": "Counts by processing time, using the same time range as Security Alerts.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 22,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM lograph_trace.lograph_stream_records r JOIN lograph_trace.lograph_stream_findings f ON f.record_seq=r.seq WHERE $__timeFilter(r.received_at)",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#FFB34E"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "title": "Alerts · in range",
+      "description": "Counts by processing time, using the same time range as Security Alerts.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 22,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM lograph_trace.lograph_alert_list a WHERE $__timeFilter(a.created_at)",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#FF647A"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "title": "Parse errors · in range",
+      "description": "Counts by processing time, using the same time range as Security Alerts.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 22,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM lograph_trace.lograph_stream_records r WHERE $__timeFilter(r.received_at) AND r.response->>'status'='parse_error'",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#BD9AFF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "title": "Nodes updated per event",
+      "description": "Average and maximum recorded workload for successfully processed events. Gaps indicate no processed events. These are per-event counts, not graph size.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH limits AS (\n SELECT to_timestamp(${__from}::bigint/1000.0) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n (greatest(1,ceil((${__to}::bigint-${__from}::bigint)/21600000.0)) * interval '1 minute') AS step\n), bins AS (\n SELECT t AS start_at, least(t+step,hi) AS stop_at FROM limits CROSS JOIN LATERAL generate_series(lo,hi,step) t WHERE t < hi\n)\nSELECT start_at AS \"time\", avg((r.response->>'updated_nodes')::bigint) AS \"Average\",\n max((r.response->>'updated_nodes')::bigint) AS \"Peak\" \nFROM bins b LEFT JOIN lograph_trace.lograph_stream_records r ON r.received_at >= b.start_at AND r.received_at < b.stop_at AND r.response->>'status'='processed'\nGROUP BY b.start_at,b.stop_at ORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Average"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#50D3AE"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peak"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#BD9AFF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "title": "Event types · most node updates",
+      "description": "Ranked by total node updates in the selected range. A node touched by two events counts twice.",
+      "type": "table",
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH e AS (\n SELECT coalesce(nullif(response->>'event_type',''),'Unknown') AS event,\n (response->>'updated_nodes')::bigint AS nodes\n FROM lograph_trace.lograph_stream_records r WHERE $__timeFilter(r.received_at) AND response->>'status'='processed'\n)\nSELECT event AS \"Event type\",count(*) AS \"Logs\",round(avg(nodes)) AS \"Avg\",\n max(nodes) AS \"Peak\",sum(nodes) AS \"Updates\"\nFROM e GROUP BY event ORDER BY sum(nodes) DESC NULLS LAST,event LIMIT 10",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "custom": {
+            "minWidth": 75
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Event type"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 164
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Logs"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avg"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#50D3AE"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peak"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#BD9AFF"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Updates"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FFB34E"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Updates"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 111
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "title": "Graph nodes · 15 min snapshot",
+      "description": "Latest stored snapshot, independent of the time picker. Hidden after 20 minutes. Schema size includes indexes and TOAST.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT nodes AS value FROM lograph_monitor.samples\nWHERE nodes IS NOT NULL AND sampled_at >= now()-interval '20 minutes'\nORDER BY sampled_at DESC LIMIT 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#61BFFF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "title": "Graph edges · 15 min snapshot",
+      "description": "Latest stored snapshot, independent of the time picker. Hidden after 20 minutes. Schema size includes indexes and TOAST.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 33,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT edges AS value FROM lograph_monitor.samples\nWHERE nodes IS NOT NULL AND sampled_at >= now()-interval '20 minutes'\nORDER BY sampled_at DESC LIMIT 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#50D3AE"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "title": "Risk states · 15 min snapshot",
+      "description": "Latest stored snapshot, independent of the time picker. Hidden after 20 minutes. Schema size includes indexes and TOAST.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 33,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT risk_states AS value FROM lograph_monitor.samples\nWHERE nodes IS NOT NULL AND sampled_at >= now()-interval '20 minutes'\nORDER BY sampled_at DESC LIMIT 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#BD9AFF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "title": "Schema size · 15 min snapshot",
+      "description": "Latest stored snapshot, independent of the time picker. Hidden after 20 minutes. Schema size includes indexes and TOAST.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 33,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT schema_bytes AS value FROM lograph_monitor.samples\nWHERE nodes IS NOT NULL AND sampled_at >= now()-interval '20 minutes'\nORDER BY sampled_at DESC LIMIT 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B6C8DF"
+          },
+          "unit": "bytes",
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 24,
+      "title": "Graph growth · stored objects and edges",
+      "description": "One point per recorded snapshot, normally every 15 minutes. Gaps over 20 minutes indicate missing observations.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 13,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH observations AS (\n SELECT sampled_at, lag(sampled_at) OVER (ORDER BY sampled_at) AS previous_at,\n        nodes, edges, risk_states, schema_bytes\n FROM lograph_monitor.samples WHERE nodes IS NOT NULL AND $__timeFilter(sampled_at)\n)\nSELECT sampled_at AS \"time\", nodes AS \"Nodes\", edges AS \"Edges\", risk_states AS \"Risk states\" FROM observations\nUNION ALL\nSELECT previous_at + interval '15 minutes', NULL, NULL, NULL FROM observations\nWHERE sampled_at - previous_at > interval '20 minutes'\nORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "always",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Nodes"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Edges"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#50D3AE"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Risk states"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#BD9AFF"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    5,
+                    6
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 25,
+      "title": "Storage growth · LoGraph schema",
+      "description": "One point per recorded snapshot, normally every 15 minutes. Gaps over 20 minutes indicate missing observations.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 13,
+        "y": 36,
+        "w": 11,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH observations AS (\n SELECT sampled_at, lag(sampled_at) OVER (ORDER BY sampled_at) AS previous_at,\n        nodes, edges, risk_states, schema_bytes\n FROM lograph_monitor.samples WHERE nodes IS NOT NULL AND $__timeFilter(sampled_at)\n)\nSELECT sampled_at AS \"time\", schema_bytes AS \"Storage\" FROM observations\nUNION ALL\nSELECT previous_at + interval '15 minutes', NULL FROM observations\nWHERE sampled_at - previous_at > interval '20 minutes'\nORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "always",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Storage"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B6C8DF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 26,
+      "title": "Collector age · live",
+      "description": "Age of the newest database sample. After 3 minutes the other infrastructure cards suppress stale measurements.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT extract(epoch FROM now()-max(sampled_at)) FROM lograph_monitor.samples",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "decimals": 1,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#50D3AE"
+              },
+              {
+                "value": 100,
+                "color": "#FFB34E"
+              },
+              {
+                "value": 180,
+                "color": "#FF647A"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 27,
+      "title": "UDF CPU · live",
+      "description": "CPU usage in millicores. The current UDF limit is 1,000 mCPU. This is not a throttling measurement.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 44,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN CASE WHEN metrics_at > now()-interval '3 minutes' THEN cpu_m END END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "suffix:mCPU",
+          "decimals": 0,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#61BFFF"
+              },
+              {
+                "value": 850,
+                "color": "#FFB34E"
+              },
+              {
+                "value": 990,
+                "color": "#FF647A"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 28,
+      "title": "UDF memory · live",
+      "description": "Working set reported by the Kubernetes Metrics API.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 44,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN CASE WHEN metrics_at > now()-interval '3 minutes' THEN memory_bytes END END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#BD9AFF"
+          },
+          "unit": "bytes",
+          "decimals": 1,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 29,
+      "title": "Restarts · current pods",
+      "description": "Sum of container restart counters for the current pipeline pods. Counters reset on pod replacement.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 44,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN CASE WHEN pods>0 THEN restarts END END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#50D3AE"
+              },
+              {
+                "value": 1,
+                "color": "#FFB34E"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 30,
+      "title": "Mapper · UDF CPU",
+      "description": "One sample per minute. Longer ranges use the last sample in each interval. Blank sections indicate missing measurements.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH span AS (\n SELECT date_trunc('minute',to_timestamp(${__from}::bigint/1000.0)) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n greatest(1,ceil((${__to}::bigint-${__from}::bigint)/43200000.0))::int AS stride\n), bins AS (\n SELECT start_at,least(hi,start_at+stride*interval '1 minute') AS stop_at FROM span\n CROSS JOIN LATERAL generate_series(lo,hi,stride*interval '1 minute') start_at WHERE start_at<hi\n)\nSELECT greatest(start_at,to_timestamp(${__from}::bigint/1000.0)) AS \"time\", cpu_m AS \"CPU\"\nFROM bins LEFT JOIN LATERAL\n (SELECT * FROM lograph_monitor.samples WHERE bucket>=start_at AND bucket<stop_at AND $__timeFilter(sampled_at) ORDER BY bucket DESC LIMIT 1) s ON true\nORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:mCPU",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 31,
+      "title": "Mapper · UDF memory",
+      "description": "One sample per minute. Longer ranges use the last sample in each interval. Blank sections indicate missing measurements.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 47,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH span AS (\n SELECT date_trunc('minute',to_timestamp(${__from}::bigint/1000.0)) AS lo, to_timestamp(${__to}::bigint/1000.0) AS hi,\n greatest(1,ceil((${__to}::bigint-${__from}::bigint)/43200000.0))::int AS stride\n), bins AS (\n SELECT start_at,least(hi,start_at+stride*interval '1 minute') AS stop_at FROM span\n CROSS JOIN LATERAL generate_series(lo,hi,stride*interval '1 minute') start_at WHERE start_at<hi\n)\nSELECT greatest(start_at,to_timestamp(${__from}::bigint/1000.0)) AS \"time\", memory_bytes AS \"Memory\"\nFROM bins LEFT JOIN LATERAL\n (SELECT * FROM lograph_monitor.samples WHERE bucket>=start_at AND bucket<stop_at AND $__timeFilter(sampled_at) ORDER BY bucket DESC LIMIT 1) s ON true\nORDER BY 1",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": []
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "barAlignment": 0,
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#BD9AFF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 32,
+      "title": "Total logs · all time",
+      "description": "All stored trace records including parse errors.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM lograph_trace.lograph_stream_records",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#61BFFF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 33,
+      "title": "Committed offset · live",
+      "description": "Sum of the committed group offsets across partitions.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 54,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN committed END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#50D3AE"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 34,
+      "title": "End offset · live",
+      "description": "Sum of the topic end offsets across partitions.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 54,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN sampled_at >= now()-interval '3 minutes' THEN log_end END AS value FROM (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B6C8DF"
+          },
+          "unit": "locale",
+          "decimals": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 35,
+      "title": "Catch-up estimate · live",
+      "description": "Rough ETA from the last hour of Kafka lag plus pending. Counts can overlap. Requires 45 valid samples, recent writes and healthy assignments. No estimate while queues grow or the trend is flat.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 54,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH series AS (\n SELECT sampled_at, kafka_lag+pending AS backlog,\n  sampled_at-lag(sampled_at) OVER(ORDER BY sampled_at) AS gap\n FROM lograph_monitor.samples\n WHERE sampled_at>=now()-interval '60 minutes' AND pending IS NOT NULL AND kafka_lag IS NOT NULL\n), trend AS (\n SELECT count(*) AS n,max(gap) AS gap,\n regr_slope(backlog::float8,extract(epoch FROM sampled_at)::float8) AS slope\n FROM series\n)\nSELECT CASE WHEN sampled_at>now()-interval '3 minutes' AND pending_at>now()-interval '3 minutes'\n AND kafka_members>0 AND kafka_assigned=kafka_partitions AND input_ready AND mapper_ready AND n>=45 AND gap<=interval '3 minutes'\n AND (SELECT max(received_at) FROM lograph_trace.lograph_stream_records)>now()-interval '5 minutes'\n THEN CASE WHEN kafka_lag+pending=0 THEN 0 WHEN slope< -0.001 THEN (kafka_lag+pending)/(-slope) END END AS seconds\nFROM trend CROSS JOIN (SELECT * FROM lograph_monitor.samples ORDER BY sampled_at DESC LIMIT 1) s",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#FFB34E"
+          },
+          "unit": "dtdurations",
+          "decimals": 1,
+          "noValue": "No estimate"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 36,
+      "title": "Infrastructure · latest observations in range",
+      "description": "The input and mapper names change on pod replacement. Issues indicate which measurements were unavailable. No raw log messages are stored.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT sampled_at AS \"Sample\", ready_pods::text||'/'||pods::text AS \"Ready\",restarts AS \"Restarts\",\n kafka_members AS \"Members\",kafka_lag AS \"Lag\",pending AS \"Pending\",\n replace(input_pod,'lograph-trace-','') AS \"Input pod\",replace(mapper_pod,'lograph-trace-','') AS \"Mapper pod\",\n coalesce(nullif(array_to_string(issues,', '),''),'OK') AS \"Collection\"\nFROM lograph_monitor.samples WHERE $__timeFilter(sampled_at) ORDER BY sampled_at DESC LIMIT 120",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "custom": {
+            "minWidth": 75
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sample"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 182
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Input pod"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mapper pod"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 152
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Collection"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 146
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lag"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pending"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FFB34E"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 37,
+      "title": "Write gaps · 5 min or longer",
+      "description": "Gaps between stored records, clipped to the selected range. A gap may be quiet traffic. The first observed record starts coverage. Up to 50 recent gaps.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 24,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH limits AS (\n SELECT to_timestamp(${__from}::bigint/1000.0) lo,least(now(),to_timestamp(${__to}::bigint/1000.0)) hi\n), marks AS (\n SELECT received_at AS t FROM lograph_trace.lograph_stream_records,limits WHERE received_at BETWEEN lo AND hi\n UNION ALL SELECT max(received_at) FROM lograph_trace.lograph_stream_records,limits WHERE received_at<lo\n), gaps AS (\n SELECT greatest(t,lo) AS a,lead(t) OVER(ORDER BY t) AS nxt, hi FROM marks CROSS JOIN limits WHERE t IS NOT NULL\n)\nSELECT a AS \"From\",coalesce(nxt,hi) AS \"Through\",extract(epoch FROM coalesce(nxt,hi)-a) AS \"Duration\",\n CASE WHEN nxt IS NULL THEN 'Until range end' ELSE 'Writes resumed' END AS \"Status\"\nFROM gaps WHERE coalesce(nxt,hi)-a>=interval '5 minutes' ORDER BY a DESC LIMIT 50",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "custom": {
+            "minWidth": 75
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "From"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Through"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Duration"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FFB34E"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "title": "Processing history · hourly",
+      "description": "Selected interval grouped by hour. Zero rows show idle periods. Partial hours use the observed duration for throughput. The newest 168 hours are shown first.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 68,
+        "w": 24,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_POSTGRES}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${DS_POSTGRES}"
+          },
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (\n SELECT to_timestamp(${__from}::bigint/1000.0) AS lo,to_timestamp(${__to}::bigint/1000.0) AS hi\n), hours AS (\n SELECT greatest(t,lo) AS a,least(t+interval '1 hour',hi) AS z FROM bounds CROSS JOIN LATERAL\n generate_series(date_trunc('hour',hi-interval '1 microsecond'),date_trunc('hour',lo),-interval '1 hour') t ORDER BY t DESC LIMIT 168\n)\nSELECT a AS \"From\", z AS \"To\", count(r.seq) AS \"Logs\",\n count(r.seq)/nullif(extract(epoch FROM z-a),0) AS \"Logs/s\",\n count(*) FILTER(WHERE response->>'status'='parse_error') AS \"Parse errors\",\n round(avg((response->>'updated_nodes')::bigint) FILTER(WHERE response->>'status'='processed')) AS \"Avg nodes\",\n max((response->>'updated_nodes')::bigint) FILTER(WHERE response->>'status'='processed') AS \"Peak nodes\",\n max(received_at) AS \"Last write\"\nFROM hours LEFT JOIN lograph_trace.lograph_stream_records r ON received_at>=a AND received_at<z\nGROUP BY a,z ORDER BY a DESC",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—",
+          "custom": {
+            "minWidth": 75
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Logs"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#61BFFF"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Logs/s"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#50D3AE"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peak nodes"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#BD9AFF"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Parse errors"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 114
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "value": null,
+                      "color": "#50D3AE"
+                    },
+                    {
+                      "value": 1,
+                      "color": "#FF647A"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "From"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 184
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "To"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 184
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last write"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 184
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "timepicker": {
+    "refresh_intervals": [
+      "5m",
+      "10m",
+      "15m",
+      "30m",
+      "1h"
+    ]
+  },
+  "__inputs": [
+    {
+      "name": "DS_POSTGRES",
+      "label": "LoGraph PostgreSQL",
+      "type": "datasource",
+      "pluginId": "grafana-postgresql-datasource",
+      "pluginName": "PostgreSQL"
+    }
+  ]
+}
