@@ -296,7 +296,7 @@ class StreamTraceTest(unittest.TestCase):
                 patch("lograph.storage.postgres.sleep") as sleep, \
                 self.assertLogs("lograph.storage.postgres", "INFO") as logs:
             first = process_value(worker, msg)
-        sleep.assert_called_once_with(1)
+        sleep.assert_called_once_with(5)
         self.assertEqual(len(set(sessions)), 2)
         self.assertIn("postgres_recovered", " ".join(logs.output))
         self.assertNotIn("private-id", " ".join(logs.output))
@@ -339,7 +339,7 @@ class StreamTraceTest(unittest.TestCase):
             result = process_value(worker, msg)
         self.assertEqual(len(set(connections)), 2)
         evaluate.assert_called_once()
-        sleep.assert_called_once_with(1)
+        sleep.assert_called_once_with(5)
         self.assertEqual(process_value(worker, msg), result)
         with self.repo.connect() as db:
             self.assertEqual(db.execute("SELECT sum(total) AS n FROM lograph_activity").fetchone()["n"], 1)

@@ -137,13 +137,14 @@ def _transient(exc: psycopg.Error) -> bool:
 def _retry_postgres[T](operation: str, run: Callable[[], T]) -> T:
     """Only for operations safe to replay from the beginning on a new session."""
     failures = 0
-    delay = 1
+    delays = (5, 10, 30)
     while True:
         try:
             result = run()
         except psycopg.Error as exc:
             if not _transient(exc):
                 raise
+            delay = delays[min(failures, len(delays) - 1)]
             failures += 1
             LOGGER.warning("postgres_retry operation=%s attempt=%d delay_s=%d error=%s sqlstate=%s",
                            operation, failures, delay, type(exc).__name__, exc.sqlstate or "unknown")
@@ -152,7 +153,6 @@ def _retry_postgres[T](operation: str, run: Callable[[], T]) -> T:
                 LOGGER.info("postgres_recovered operation=%s retries=%d", operation, failures)
             return result
         sleep(delay)
-        delay = min(30, delay * 2)
 
 
 def ensure_graph_schema(database: DatabaseConfig) -> None:

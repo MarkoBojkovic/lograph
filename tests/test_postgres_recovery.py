@@ -26,7 +26,7 @@ class RecoveryPolicyTest(TestCase):
             for i in [1, 2]:
                 result = self.repo.process_stream_record("private id", {}, Mock(), persist_alerts=True)
                 self.assertEqual(result, {"ok": i})
-        self.assertEqual(self.sleep.call_args_list, [call(s) for s in (1, 2, 4, 8, 16, 30, 30, 1)])
+        self.assertEqual(self.sleep.call_args_list, [call(s) for s in (5, 10, 30, 30, 30, 30, 30, 5)])
         self.assertIn("postgres_recovered operation=record retries=7", " ".join(logs.output))
         self.assertNotIn("private", " ".join(logs.output))
 
@@ -49,4 +49,4 @@ class RecoveryPolicyTest(TestCase):
                 self.assertLogs("lograph.storage.postgres", "INFO"):
             self.repo.ensure_schema()
         self.assertEqual(init.call_count, 2)
-        self.sleep.assert_called_once_with(1)
+        self.sleep.assert_called_once_with(5)
