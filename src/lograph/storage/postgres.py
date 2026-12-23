@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -8,10 +9,9 @@ from contextlib import contextmanager, nullcontext
 from itertools import batched
 from pathlib import Path
 from threading import Lock
-from time import perf_counter
+from time import perf_counter, sleep
 
 import psycopg
-from psycopg import sql
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
@@ -97,16 +97,67 @@ def _schema_options() -> dict[str, str]:
     return {"options": "-csearch_path=lograph_trace"}
 
 
-def ensure_graph_schema(database: DatabaseConfig) -> None:
-    sql = graph_schema_path().read_text(encoding="utf-8")
-    with psycopg.connect(
+def _connect(database: DatabaseConfig, *, row_factory=tuple_row) -> psycopg.Connection:
+    return psycopg.connect(
         host=database.host,
         port=database.port,
         dbname=database.database,
         user=database.user,
         password=database.password or None,
+        row_factory=row_factory,
+        application_name="lograph",
+        connect_timeout=5,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+        tcp_user_timeout=60000,
         **_schema_options(),
-    ) as conn, conn.cursor() as cur:
+    )
+
+
+def _transient(exc: psycopg.Error) -> bool:
+    if exc.sqlstate:
+        return exc.sqlstate in {
+            "08000", "08001", "08003", "08006", "08007",  # connection / unknown commit
+            "40001", "40P01", "53300",  # serialization, deadlock, connection slots
+            "57P01", "57P02", "57P03", "57P05",  # server restart or idle disconnect
+        }
+    # libpq reports broken sockets and connection setup failures without SQLSTATE.
+    # Fail fast on configuration errors even when the server omitted the code.
+    if not isinstance(exc, psycopg.OperationalError):
+        return False
+    message = str(exc).lower()
+    return not any(part in message for part in (
+        "authentication failed", "no password supplied", "pg_hba.conf", "does not exist",
+        "certificate verify failed", "server does not support ssl", "invalid connection option",
+    ))
+
+
+def _retry_postgres[T](operation: str, run: Callable[[], T]) -> T:
+    """Only for operations safe to replay from the beginning on a new session."""
+    failures = 0
+    delay = 1
+    while True:
+        try:
+            result = run()
+        except psycopg.Error as exc:
+            if not _transient(exc):
+                raise
+            failures += 1
+            LOGGER.warning("postgres_retry operation=%s attempt=%d delay_s=%d error=%s sqlstate=%s",
+                           operation, failures, delay, type(exc).__name__, exc.sqlstate or "unknown")
+        else:
+            if failures:
+                LOGGER.info("postgres_recovered operation=%s retries=%d", operation, failures)
+            return result
+        sleep(delay)
+        delay = min(30, delay * 2)
+
+
+def ensure_graph_schema(database: DatabaseConfig) -> None:
+    sql = graph_schema_path().read_text(encoding="utf-8")
+    with _connect(database) as conn, conn.cursor() as cur:
         if _schema_options():
             cur.execute("SELECT pg_get_userbyid(nspowner) = current_user "
                         "FROM pg_namespace WHERE nspname = 'lograph_trace'")
@@ -152,36 +203,24 @@ class PostgresStateRepository:
                 yield conn
             return
 
-        # Only one traced event can own the session from BEGIN through COMMIT.
-        # The table lock still protects against a second worker during a rollout.
-        with self._stream_lock:
-            if self._stream_conn is None or self._stream_conn.closed:
-                self._stream_conn = self.connect()
-            conn = self._stream_conn
-            try:
-                with conn.transaction():
-                    yield conn
-            except BaseException:
-                # Never re-run a possibly committed event here. A delivery retry
-                # will check source_record_id on a fresh connection.
-                conn.close()
-                self._stream_conn = None
-                raise
+        # The caller holds _stream_lock across attempts, including backoff.
+        if self._stream_conn is None or self._stream_conn.closed:
+            self._stream_conn = self.connect()
+        conn = self._stream_conn
+        try:
+            with conn.transaction():
+                yield conn
+        except BaseException:
+            conn.close()
+            self._stream_conn = None
+            raise
 
     def _session(self):
         # The outer worker transaction owns commit/rollback when supplied.
         return nullcontext(self.transaction) if self.transaction is not None else self.connect()
 
     def connect(self) -> psycopg.Connection:
-        return psycopg.connect(
-            host=self.database.host,
-            port=self.database.port,
-            dbname=self.database.database,
-            user=self.database.user,
-            password=self.database.password or None,
-            row_factory=dict_row,
-            **_schema_options(),
-        )
+        return _connect(self.database, row_factory=dict_row)
 
     def ping(self) -> bool:
         with self.connect() as conn, conn.cursor() as cur:
@@ -207,8 +246,10 @@ class PostgresStateRepository:
             )
 
     def ensure_schema(self) -> None:
-        
-        ensure_graph_schema(self.database)
+        if self._reuse:
+            _retry_postgres("init", lambda: ensure_graph_schema(self.database))
+        else:
+            ensure_graph_schema(self.database)
 
     def load_risk_states(self, node_ids: set[str]) -> tuple[dict[str, RiskNodeState], dict[str, str]]:
         
@@ -217,28 +258,29 @@ class PostgresStateRepository:
 
         states: dict[str, RiskNodeState] = {}
         parents: dict[str, str] = {}
-        with self._session() as conn, conn.cursor() as cur:
+        with self._session() as conn, conn.cursor(row_factory=tuple_row, binary=True) as cur:
+            # Most propagated nodes have no direct findings. Avoid decoding
+            # three empty JSON documents for every such row.
             cur.execute(
                 """
-                SELECT node_id, risk, stage_scores, observed_stages, explanations, parent_node_id
+                SELECT node_id, risk, NULLIF(stage_scores, '{}'::jsonb),
+                       NULLIF(observed_stages, '[]'::jsonb), NULLIF(explanations, '[]'::jsonb),
+                       parent_node_id
                 FROM graph_risk_states
-                WHERE node_id = ANY(%s)
+                WHERE node_id = ANY(%b::text[])
                 """,
                 (list(node_ids),),
-                prepare=False,  # The neighborhood can vary from two nodes to thousands.
+                prepare=False,
             )
-            for row in cur:
-                node_id = str(row["node_id"])
+            for node_id, risk, scores, stages, explanations, parent in cur:
                 states[node_id] = RiskNodeState(
-                    node_id=node_id,
-                    risk=float(row["risk"]),
-                    stage_scores=_stage_scores_from_db(row["stage_scores"]),
-                    observed_stages=_observed_stages_from_db(row["observed_stages"]),
-                    explanations=[str(value) for value in row["explanations"]],
+                    node_id=node_id, risk=risk,
+                    stage_scores=_stage_scores_from_db(scores),
+                    observed_stages=_observed_stages_from_db(stages),
+                    explanations=[str(value) for value in explanations] if explanations else [],
                 )
-                parent_node_id = row["parent_node_id"]
-                if parent_node_id is not None:
-                    parents[node_id] = str(parent_node_id)
+                if parent is not None:
+                    parents[node_id] = parent
         return states, parents
 
     def persist_risk_states(
@@ -251,25 +293,18 @@ class PostgresStateRepository:
 
         parents = parents or {}
         with self._session() as conn, conn.cursor() as cur, _pipeline(conn):
-            row = sql.SQL("(%s, %s, %s, %s, %s, %s, now())")
-            # Batch rows for one event only. All batches share its transaction.
-            for batch in batched(states.items(), 500):
-                params = []
-                for node_id, state in batch:
-                    params.extend((
-                        node_id,
-                        float(state.get("risk", 0.0)),
-                        Jsonb(dict(state.get("stage_scores", {}))),
-                        Jsonb(list(state.get("observed_stages", []))),
-                        Jsonb(list(state.get("explanations", []))),
-                        parents.get(node_id),
-                    ))
+            # Six arrays keep the SQL and parameter count fixed even for a
+            # partial batch. All batches still belong to one event transaction.
+            for ids in batched(states, 500):
+                rows = [states[node_id] for node_id in ids]
                 cur.execute(
-                    sql.SQL("""
+                    """
                     INSERT INTO graph_risk_states (
                         node_id, risk, stage_scores, observed_stages, explanations, parent_node_id, updated_at
                     )
-                    VALUES {}
+                    SELECT id, score, stages::jsonb, observed::jsonb, reasons::jsonb, parent, now()
+                    FROM unnest(%b::text[], %b::float8[], %b::text[], %b::text[], %b::text[], %s::text[])
+                        AS batch(id, score, stages, observed, reasons, parent)
                     ON CONFLICT (node_id) DO UPDATE SET
                         risk = EXCLUDED.risk,
                         stage_scores = EXCLUDED.stage_scores,
@@ -277,8 +312,18 @@ class PostgresStateRepository:
                         explanations = EXCLUDED.explanations,
                         parent_node_id = EXCLUDED.parent_node_id,
                         updated_at = now()
-                    """).format(sql.SQL(", ").join([row] * len(batch))),
-                    params,
+                    """,
+                    (
+                        list(ids),
+                        [float(row.get("risk", 0.0)) for row in rows],
+                        [json.dumps(dict(row["stage_scores"])) if row.get("stage_scores") else "{}"
+                         for row in rows],
+                        [json.dumps(list(row["observed_stages"])) if row.get("observed_stages") else "[]"
+                         for row in rows],
+                        [json.dumps(list(row["explanations"])) if row.get("explanations") else "[]"
+                         for row in rows],
+                        [parents.get(node_id) for node_id in ids],
+                    ),
                 )
 
     @staticmethod
@@ -290,8 +335,21 @@ class PostgresStateRepository:
         """, (outcome,))
 
     def count_rejection(self, reason: str) -> None:
-        with self._stream_transaction() as conn, conn.cursor() as cur:
-            self._count_delivery(cur, reason)
+        def count_once():
+            # Rejected inputs have no stable ID. A lost COMMIT reply makes the
+            # counter uncertain. Surface it without replaying the increment.
+            committing = False
+            try:
+                with self._stream_transaction() as conn, conn.cursor() as cur:
+                    self._count_delivery(cur, reason)
+                    committing = True
+            except psycopg.Error as exc:
+                if not committing or exc.sqlstate in {"40001", "40P01"} or not _transient(exc):
+                    raise
+                LOGGER.warning("postgres_rejection_commit_unknown outcome=%s", reason)
+
+        with self._stream_lock:
+            _retry_postgres("rejection", count_once)
 
     def process_stream_record(
         self,
@@ -302,6 +360,17 @@ class PostgresStateRepository:
         persist_alerts: bool,
     ) -> dict:
         """Evaluate one delivery atomically, or return its previously committed response."""
+        # Keep the next delivery behind this one during reconnect. The database
+        # lock and ID check below also cover a lost COMMIT reply and pod rollouts.
+        with self._stream_lock:
+            return _retry_postgres("record", lambda: self._process_once(
+                record_id, envelope, evaluate, persist_alerts,
+            ))
+
+    def _process_once(
+        self, record_id: str, envelope: dict, evaluate: Callable[[PostgresStateRepository], dict],
+        persist_alerts: bool,
+    ) -> dict:
         timing = _StreamTiming()
         with self._stream_transaction() as conn, conn.cursor() as cur:
             # Allocate sequence numbers in processing order even across concurrent deliveries.
@@ -403,11 +472,11 @@ class PostgresStateRepository:
             return ProvenanceGraph()
 
         selected = set(seed_node_ids)
-        with self._session() as conn, conn.cursor(row_factory=tuple_row) as cur:
+        with self._session() as conn, conn.cursor(row_factory=tuple_row, binary=True) as cur:
             cur.execute(
                 """
                 SELECT left_id, right_id FROM graph_edges
-                WHERE left_id = ANY(%(seeds)s) OR right_id = ANY(%(seeds)s)
+                WHERE left_id = ANY(%(seeds)b::text[]) OR right_id = ANY(%(seeds)b::text[])
                 """,
                 {"seeds": list(selected)},
             )
@@ -417,22 +486,22 @@ class PostgresStateRepository:
             # Preserve the whole induced subgraph, including links between
             # neighbors. Send the ID array once per query, with one network sync.
             ids = {"ids": list(selected)}
-            with (conn.cursor(row_factory=tuple_row) as edges,
-                  conn.cursor(row_factory=tuple_row) as counts):
+            with (conn.cursor(row_factory=tuple_row, binary=True) as edges,
+                  conn.cursor(row_factory=tuple_row, binary=True) as counts):
                 with _pipeline(conn):
                     cur.execute("""
                         SELECT node_id, node_type, name, first_seen_ns, last_seen_ns, event_count
-                        FROM graph_nodes WHERE node_id = ANY(%(ids)s)
+                        FROM graph_nodes WHERE node_id = ANY(%(ids)b::text[])
                     """, ids, prepare=False)
                     edges.execute("""
                         SELECT left_id, right_id, first_seen_ns, last_seen_ns, event_count
                         FROM graph_edges
-                        WHERE left_id = ANY(%(ids)s) AND right_id = ANY(%(ids)s)
+                        WHERE left_id = ANY(%(ids)b::text[]) AND right_id = ANY(%(ids)b::text[])
                     """, ids, prepare=False)
                     counts.execute("""
                         SELECT left_id, right_id, event_type, source_type, event_count
                         FROM graph_edge_event_counts
-                        WHERE left_id = ANY(%(ids)s) AND right_id = ANY(%(ids)s)
+                        WHERE left_id = ANY(%(ids)b::text[]) AND right_id = ANY(%(ids)b::text[])
                     """, ids, prepare=False)
 
                 graph = ProvenanceGraph()

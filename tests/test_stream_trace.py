@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from psycopg import errors, sql
+from psycopg import OperationalError, errors, sql
 from psycopg.pq import TransactionStatus
 
 from lograph.config import DatabaseConfig, RuntimeConfig
@@ -266,6 +267,129 @@ class StreamTraceTest(unittest.TestCase):
         repo._stream_conn.close()
         self.assertEqual(first, send(5))
         self.assertEqual(repo._stream_conn.info.transaction_status, TransactionStatus.IDLE)
+
+    def traced_worker(self):
+        worker = GraphRiskRuntimeProcessor(RuntimeConfig(database=self.database),
+                                           RuntimeProcessorOptions("postgres", True))
+        self.addCleanup(worker.repository.close)
+        return worker
+
+    def test_disconnect_during_risk_write_replays_whole_transaction(self):
+        worker = self.traced_worker()
+        self.send("audit", 5)
+        self.send("audit", 6)
+        msg = json.dumps({"source_type": "system", "source_record_id": "private-id",
+                          "payload": self.fixture["system"][10]}).encode()
+        persist = PostgresStateRepository.persist_risk_states
+        sessions = []
+
+        def interrupt(repo, states, parents):
+            sessions.append(repo.transaction.info.backend_pid)
+            if len(sessions) == 1:
+                # The record and graph were already written in the open transaction.
+                with self.repo.connect() as other:
+                    self.assertTrue(other.execute("SELECT pg_terminate_backend(%s) AS ok",
+                                                  (sessions[0],)).fetchone()["ok"])
+            persist(repo, states, parents)
+
+        with patch.object(PostgresStateRepository, "persist_risk_states", interrupt), \
+                patch("lograph.storage.postgres.sleep") as sleep, \
+                self.assertLogs("lograph.storage.postgres", "INFO") as logs:
+            first = process_value(worker, msg)
+        sleep.assert_called_once_with(1)
+        self.assertEqual(len(set(sessions)), 2)
+        self.assertIn("postgres_recovered", " ".join(logs.output))
+        self.assertNotIn("private-id", " ".join(logs.output))
+        self.assertEqual(first, process_value(worker, msg))
+        output = json.loads(first[0])
+        self.assertTrue(output["alerts"])
+        with self.repo.connect() as db:
+            self.assertEqual(db.execute("SELECT sum(event_count) AS n FROM graph_edges").fetchone()["n"], 3)
+            self.assertEqual(db.execute("SELECT sum(total) AS n FROM lograph_activity").fetchone()["n"], 3)
+            row = db.execute("""
+                SELECT r.response, (SELECT count(*) FROM lograph_numaflow_alerts WHERE trigger_seq=r.seq) AS alerts,
+                       (SELECT count(*) FROM lograph_stream_findings WHERE record_seq=r.seq) AS findings
+                FROM lograph_stream_records r WHERE r.source_record_id='private-id'
+            """).fetchone()
+            self.assertEqual(row["response"], output)
+            self.assertEqual(row["alerts"], len(output["alerts"]))
+            self.assertEqual(row["findings"], len(output["evidence"]))
+
+    def test_lost_commit_reply_returns_saved_response(self):
+        worker = self.traced_worker()
+        repo = worker.repository
+        transaction = repo._stream_transaction
+        connections = []
+
+        @contextmanager
+        def lose_first_reply():
+            with transaction() as conn:
+                connections.append(conn)
+                yield conn
+            if len(connections) == 1:
+                conn.close()
+                raise OperationalError("lost COMMIT response")
+
+        msg = json.dumps({"source_record_id": "once", "source_type": "audit",
+                          "payload": self.fixture["audit"][5]}).encode()
+        with patch.object(repo, "_stream_transaction", lose_first_reply), \
+                patch("lograph.storage.postgres.sleep") as sleep, \
+                patch.object(GraphRiskRuntimeProcessor, "process_message", wraps=worker.process_message) as evaluate, \
+                self.assertLogs("lograph.storage.postgres", "INFO"):
+            result = process_value(worker, msg)
+        self.assertEqual(len(set(connections)), 2)
+        evaluate.assert_called_once()
+        sleep.assert_called_once_with(1)
+        self.assertEqual(process_value(worker, msg), result)
+        with self.repo.connect() as db:
+            self.assertEqual(db.execute("SELECT sum(total) AS n FROM lograph_activity").fetchone()["n"], 1)
+            self.assertEqual(db.execute("SELECT sum(event_count) AS n FROM graph_edges").fetchone()["n"], 1)
+
+    def test_rejection_retries_disconnect_but_never_replays_uncertain_commit(self):
+        repo = self.traced_worker().repository
+        transaction = repo._stream_transaction
+        attempts = []
+
+        @contextmanager
+        def disconnect():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise OperationalError("connection refused")
+            with transaction() as conn:
+                yield conn
+            conn.close()
+            raise OperationalError("lost COMMIT reply")
+
+        with patch.object(repo, "_stream_transaction", disconnect), \
+                patch("lograph.storage.postgres.sleep", side_effect=[None]), \
+                self.assertLogs("lograph.storage.postgres", "WARNING") as logs:
+            repo.count_rejection("invalid_input")
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("postgres_rejection_commit_unknown", " ".join(logs.output))
+        with self.repo.connect() as db:
+            self.assertEqual(db.execute("SELECT sum(total) AS n FROM lograph_activity").fetchone()["n"], 1)
+
+    def test_traced_cache_matches_uncached_detector(self):
+        from lograph.evidence import EvidenceEngine
+
+        def replay():
+            worker = self.traced_worker()
+            results = []
+            for source, index in [("audit", 5), ("audit", 6), ("system", 10), ("audit", 7)]:
+                msg = json.dumps({"source_record_id": f"{source}/{index}", "source_type": source,
+                                  "payload": self.fixture[source][index]}).encode()
+                results.extend(process_value(worker, msg))
+            with self.repo.connect() as db:
+                states = db.execute("""
+                    SELECT node_id, risk, stage_scores, observed_stages, explanations, parent_node_id
+                    FROM graph_risk_states ORDER BY node_id
+                """).fetchall()
+            return results, states
+
+        with patch("lograph.runtime._EventEvidenceEngine", EvidenceEngine):
+            expected = replay()
+        self.repo.reset_dev()
+        self.assertEqual(replay(), expected)
 
     def test_neighborhood_includes_cross_links_but_not_second_hop(self):
         with self.repo.connect() as conn:

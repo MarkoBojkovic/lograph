@@ -114,7 +114,7 @@ def build_mapper_handler(processor: GraphRiskRuntimeProcessor):
             outputs = process_value(processor, datum.value)
         except (InvalidTraceInput, RecordConflict) as exc:
             # Retrying an invalid identity blocks the stream. Never log the input.
-            # If counting the failure fails, propagate the DB error for retry.
+            # The repository handles transient disconnects while counting.
             reason = "id_conflict" if isinstance(exc, RecordConflict) else "invalid_input"
             processor.repository.count_rejection(reason)
             LOGGER.warning("Rejected one Kafka delivery (%s)", reason)

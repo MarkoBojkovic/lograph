@@ -38,16 +38,22 @@ The source and mapper each read one message per batch. The single source starts 
 
 The Kafka client sends heartbeats every 3 seconds with a 30-second session timeout. A one-hour poll interval allows longer downstream stalls but also delays detection of a stuck consumer. A full buffer can still stop progress. Numaflow 1.7.0 can loop on failed commits after losing group membership. Ask the cluster operator about [the Kafka acknowledgement fix in 1.7.2](https://github.com/numaproj/numaflow/commit/9f875b2bd69af1331c9a1a1d15aea4c242775b2d). Changing this pipeline leaves the cluster version unchanged.
 
-The traced mapper serializes deliveries on a reusable connection, closes it on failure and commits one transaction per event. Each risk-state statement writes up to 500 rows from that event. The full neighborhood is reloaded in each transaction. No risk state is cached between deliveries.
+The traced mapper serializes deliveries on one reusable PostgreSQL connection and commits one transaction per event. If the server restarts or the connection drops, the mapper discards the session, waits 1, 2, 4, 8, 16 and then 30 seconds between attempts, and retries the whole transaction until PostgreSQL recovers. Later calls on the same mapper wait during recovery. The same backoff applies at schema initialization. Check for repeated warnings during long outages. Input buffers can still fill.
+
+Every attempt takes the database lock and checks the stable input ID and payload before evaluating the event. If only the commit reply was lost, the saved response is returned. Graph counters, risk states, findings, alerts and delivery totals are committed together. Sequence gaps after rollbacks are expected. Schema, permission and data errors propagate. Untraced processing has no replay protection and uses no transaction retry.
+
+The mapper uses a 5-second connect timeout. For TCP connections it requests keepalives after 30 idle seconds, with a 10-second interval and 3 probes, and a 60-second TCP user timeout where supported. These settings leave query execution time unrestricted. The PostgreSQL application name is `lograph`.
+
+Each attempt reloads the full induced neighborhood and risk states using binary reads. Only identical directional edge weight lookups within one attempt are cached (up to 512 combinations). Risk writes use six arrays per batch of up to 500 nodes. Events never share a batch or cached risk state.
 
 Check both the committed Kafka offsets and new PostgreSQL records. Inspect the source and mapper separately.
 
 ```bash
 kubectl -n "${NAMESPACE:-numaflow-dev}" logs -l numaflow.numaproj.io/pipeline-name=lograph-trace,numaflow.numaproj.io/vertex-name=in -c numa --since=10m --tail=1000 | grep -Ei 'UnknownMemberId|MAXPOLL|stream is full|commit error' | tail
-kubectl -n "${NAMESPACE:-numaflow-dev}" logs -l numaflow.numaproj.io/pipeline-name=lograph-trace,numaflow.numaproj.io/vertex-name=lograph -c udf --since=10m --tail=1000 | grep stream_timing | tail
+kubectl -n "${NAMESPACE:-numaflow-dev}" logs -l numaflow.numaproj.io/pipeline-name=lograph-trace,numaflow.numaproj.io/vertex-name=lograph -c udf --since=10m --tail=1000 | grep -E 'stream_timing|postgres_retry|postgres_recovered|postgres_rejection_commit_unknown' | tail
 ```
 
-The mapper logs one newly committed sample per minute at INFO. Each sample gives milliseconds for acquiring and tracing the input, parsing, graph writes and reads, risk-state reads, detection, risk-state writes and final tracing with commit. The total excludes Kafka queue time. The timing line contains counts and durations only. Replayed records that return a stored response produce no sample.
+The mapper logs one newly committed sample per minute at INFO. Each sample gives milliseconds for acquiring and tracing the input, parsing, graph writes and reads, risk-state reads, detection, risk-state writes and final tracing with commit. The total covers the successful attempt and excludes Kafka queue time and reconnect delays. The timing line contains counts and durations only. Replayed records that return a stored response produce no sample.
 
 ## Check the incoming logs
 
@@ -56,7 +62,7 @@ No Filebeat installation or change is required here. Confirm inside the faculty 
 - A flat event can use a unique nonempty string `source_record_id` or the combination of `agent.id`, `log.file.fingerprint` and a nonnegative integer `log.offset`.
 - An envelope needs `source_record_id` and a JSON object in `payload`. Include `source_type` or `log_type` to identify the parser where needed.
 
-An identical retry uses the saved result. Invalid JSON, missing identity and conflicting reuse of an ID are counted and skipped without storing the rejected payload. Database failures propagate for retry. Do not publish real log samples or credentials.
+An identical retry uses the saved result. Invalid JSON, missing identity and conflicting reuse of an ID are counted and skipped without storing the rejected payload. If the commit reply for a rejection counter is lost, the mapper logs `postgres_rejection_commit_unknown` and skips repeating the increment. This counter can undercount because rejected inputs lack a reliable delivery ID. Do not publish real log samples or credentials.
 
 ## Grafana
 
@@ -76,5 +82,7 @@ Watch Kafka consumer lag and PostgreSQL growth. One mapper processes records in 
 ## Verification and credits
 
 Tested locally with Kubernetes 1.31.12, Numaflow 1.7.0, JetStream and synthetic inputs. Fixtures are confined to automated tests. For development, run `uv run --extra numaflow python -m unittest discover -s tests -v`. PostgreSQL tests require `LOGRAPH_TEST_PGHOST` and standard PostgreSQL connection variables for a disposable database where the test role can create schemas.
+
+The recovery tests terminate a connection owned by the test role in the disposable database and simulate a lost commit reply. For an optional benchmark, set the same test database variables and run `PYTHONHASHSEED=42 uv run --extra numaflow python tests/benchmark_stream.py`. It creates a separate test schema, warms up the traced mapper and reports median milliseconds for 12 and 15,002 updated nodes. Compare revisions on the same host and database with the same fixture.
 
 Original LoGraph detector by Lazar Mančić. Alert tracing, Grafana dashboard and deployment integration by Marko Bojković.

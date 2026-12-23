@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from lograph.config import RuntimeConfig
-from lograph.evidence import EvidenceRuleSet
+from lograph.events import NodeType
+from lograph.evidence import EvidenceEngine, EvidenceRuleSet
 from lograph.graph import ProvenanceGraph, build_provenance_graph
 from lograph.graph_risk import GraphRiskConfig, GraphRiskDetector
 from lograph.parsers.core import parse_raw_event, raw_event_from_mapping
@@ -63,6 +64,23 @@ class RuntimeOutputMessage:
 class RuntimeProcessorOptions:
     state_backend: str = "memory"
     reuse_stream_connection: bool = False
+
+
+class _EventEvidenceEngine(EvidenceEngine):
+    """Memoize identical rule lookups only within this delivery attempt."""
+
+    def __init__(self, rules: EvidenceRuleSet):
+        super().__init__(rules)
+        self._weights: dict[tuple[NodeType, NodeType, frozenset[str]], float] = {}
+
+    def edge_weight(self, source_type: NodeType, target_type: NodeType, event_types: Iterable[str]) -> float:
+        key = (source_type, target_type, frozenset(event_types))
+        weight = self._weights.get(key)
+        if weight is None:
+            weight = super().edge_weight(*key)
+            if len(self._weights) < 512:
+                self._weights[key] = weight
+        return weight
 
 
 @dataclass(slots=True)
@@ -133,7 +151,9 @@ class GraphRiskRuntimeProcessor:
             states, parents = repository.load_risk_states(set(graph.nodes))
             if transaction_repository is not None:
                 # A failed transaction must leave no cached state for the next delivery.
-                detector = GraphRiskDetector(detector.config, evidence_rules=detector.evidence_engine.rules)
+                rules = detector.evidence_engine.rules
+                detector = GraphRiskDetector(detector.config, evidence_rules=rules)
+                detector.evidence_engine = _EventEvidenceEngine(rules)
             detector.import_states(states, parents)
             if timing:
                 timing.mark("risk_read")
